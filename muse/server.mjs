@@ -3,7 +3,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createWorkerMailClient, loadWorkerMailConfig } from "./mail-client.mjs";
-import { createMuseHttpClient } from "./http-client.mjs";
+import { createMuseHttpClient, maskProxyUrl, validateProxyUrl } from "./http-client.mjs";
 import {
   FLOW_STEPS,
   activateOwnInviteCode,
@@ -14,6 +14,8 @@ import {
 } from "./muse-flow.mjs";
 import { DEFAULT_MUSE_PATHS, runManagedAccount } from "./runner.mjs";
 import { accountsToCsv, createAccountStore, summarizeAccounts } from "./store.mjs";
+
+const MAX_JOB_LOGS = 50;
 
 const MIME_TYPES = Object.freeze({
   ".html": "text/html; charset=utf-8",
@@ -64,10 +66,66 @@ function normalizeRunParams(params, defaultProxy) {
     concurrency: Math.min(5, Math.max(1, Number(params.concurrency) || 1)),
     inviteCode: String(params.inviteCode || "").trim(),
     activateOwnInvite: params.activateOwnInvite !== false,
-    proxy: params.proxy !== undefined ? String(params.proxy).trim() : defaultProxy,
+    proxy: validateProxyUrl(params.proxy !== undefined ? params.proxy : defaultProxy),
     region: String(params.region || "JP").trim().toUpperCase() || "JP",
     saveCookies: params.saveCookies !== false,
   };
+}
+
+function humanizeRunError(error) {
+  const msg = String(error?.message || error || "Lỗi không xác định").trim();
+  if (/Proxy CONNECT failed \((\d+)\)/i.test(msg)) {
+    const code = msg.match(/\((\d+)\)/)?.[1] || "502";
+    return `Proxy lỗi kết nối (HTTP ${code}) — kiểm tra lại proxy đầu ra`;
+  }
+  if (/Proxy CONNECT timeout|Request timeout/i.test(msg)) {
+    return "Quá thời gian phản hồi mạng (timeout)";
+  }
+  if (/Proxy CONNECT aborted|Request aborted|OTP wait aborted/i.test(msg)) {
+    return "Đã dừng theo yêu cầu người dùng";
+  }
+  if (/Timed out waiting for OTP email/i.test(msg)) {
+    return "Quá thời gian chờ mã OTP từ Worker Mail (60s)";
+  }
+  if (/ECONNRESET|EPIPE|ECONNABORTED/i.test(msg)) {
+    return "Kết nối proxy bị ngắt giữa chừng";
+  }
+  return msg;
+}
+
+function parseLogEntry(rawText, level = "info", meta = {}) {
+  let tag = meta.tag || "";
+  let text = String(rawText || "");
+  if (!tag) {
+    const match = text.match(/^\[([A-Z]{2,6})\]\s*(.*)$/);
+    if (match) {
+      tag = match[1];
+      text = match[2];
+    }
+  } else {
+    text = text.replace(new RegExp(`^\\[${tag}\\]\\s*`), "");
+  }
+  return {
+    ts: new Date().toISOString(),
+    level: meta.level || level || "info",
+    tag: tag || "SYS",
+    ...(meta.worker ? { worker: meta.worker } : {}),
+    text,
+  };
+}
+
+/** Formats IP diagnostic context when Meta blocks registration or triggers a security checkpoint. */
+function formatBlockedError(error, ipInfo, ipStats) {
+  const base = humanizeRunError(error).replace(/\s*—\s*nên đổi IP proxy$/i, "");
+  if (!ipInfo?.query) return humanizeRunError(error);
+  const parts = [];
+  if (ipInfo.isp) parts.push(ipInfo.isp);
+  if (ipInfo.hosting) parts.push("DC");
+  if (ipInfo.proxy) parts.push("Proxy/VPN");
+  if (ipStats?.ok > 0) parts.push(`đã chạy ${ipStats.ok} TK`);
+  const detail = parts.length ? ` (${parts.join(" · ")})` : "";
+  const advice = (ipInfo.hosting || ipInfo.proxy) ? "cần đổi sang IP dân cư sạch" : "cần đổi IP proxy";
+  return `${base} · IP ${ipInfo.query}${detail} — ${advice}`;
 }
 
 /** Manages batch execution, cancellation via AbortController, and SSE event broadcasting. */
@@ -78,15 +136,30 @@ function createJobRunner({
   mailClient,
   createHttpClient,
   runAccountFn,
+  refreshProxyInfo,
+  getProxyInfo,
   emit,
 }) {
   let activeJob = emptyJobState();
   let controller = null;
+  const ipUsage = new Map();
 
-  function pushLog(text, level = "info") {
-    const entry = { ts: new Date().toISOString(), level, text };
+  function trackIp(ip, field) {
+    if (!ip) return null;
+    const stats = ipUsage.get(ip) || { ok: 0, fail: 0 };
+    stats[field] += 1;
+    ipUsage.set(ip, stats);
+    if (ipUsage.size > 100) {
+      const oldest = ipUsage.keys().next().value;
+      if (oldest) ipUsage.delete(oldest);
+    }
+    return stats;
+  }
+
+  function pushLog(text, level = "info", meta = {}) {
+    const entry = parseLogEntry(text, level, meta);
     activeJob.logs.push(entry);
-    if (activeJob.logs.length > 200) activeJob.logs.shift();
+    if (activeJob.logs.length > MAX_JOB_LOGS) activeJob.logs.shift();
     emit("log", entry);
   }
 
@@ -112,17 +185,26 @@ function createJobRunner({
     if (activeJob.running) return false;
     const cfg = normalizeRunParams(params, defaultProxy);
 
+    const startedMs = Date.now();
     controller = new AbortController();
     activeJob = {
       ...emptyJobState(),
       running: true,
-      id: `job-${Date.now()}`,
+      id: `job-${startedMs}`,
       total: cfg.count,
       concurrency: cfg.concurrency,
-      startedAt: new Date().toISOString(),
+      startedAt: new Date(startedMs).toISOString(),
     };
     emit("job_started", activeJob);
-    pushLog(`Bắt đầu chạy ${cfg.count} tài khoản (luồng=${cfg.concurrency}, proxy=${cfg.proxy || "direct"}, invite=${cfg.inviteCode || "không"})`);
+    const proxyDisplay = cfg.proxy ? maskProxyUrl(cfg.proxy) : "trực tiếp";
+    pushLog(
+      `Khởi chạy ${cfg.count} tài khoản · ${cfg.concurrency} luồng · proxy ${proxyDisplay} · vùng ${cfg.region} · mã buff ${cfg.inviteCode || "không"}`,
+      "info",
+      { tag: "SYS" },
+    );
+    if (cfg.proxy && typeof refreshProxyInfo === "function") {
+      refreshProxyInfo(cfg.proxy, { signal: controller.signal, timeoutMs: 6000 }).catch(() => {});
+    }
 
     const runWork = runConcurrentBatch({
       count: cfg.count,
@@ -133,6 +215,9 @@ function createJobRunner({
         if (cfg.concurrency === 1) {
           activeJob.currentEmail = null;
           resetSteps();
+          if (cfg.count > 1) {
+            pushLog(`Tài khoản ${index}/${cfg.count}`, "divider", { tag: "DIV" });
+          }
         }
         emit("job_progress", activeJob);
 
@@ -149,35 +234,51 @@ function createJobRunner({
             activateOwnInvite: cfg.activateOwnInvite,
             region: cfg.region,
             signal: controller.signal,
-            log: (msg) => pushLog(cfg.concurrency > 1 ? `[#${index}] ${msg}` : msg),
+            log: (msg, meta) => pushLog(msg, meta?.level || "info", { tag: meta?.tag, worker: cfg.concurrency > 1 ? index : null }),
             onProgress: cfg.concurrency > 1 ? undefined : updateStepProgress,
           });
           accountStore.append(record);
           activeJob.succeeded += 1;
-          pushLog(`Hoàn tất ${record.email} (VM=${record.vm?.id || "-"}, mã riêng=${record.ownInvite?.code || "-"})`, "success");
+          if (cfg.proxy) trackIp(getProxyInfo?.()?.query, "ok");
+          const shortVm = record.vm?.id ? `${record.vm.id.slice(0, 8)}…` : "-";
+          pushLog(
+            `Hoàn tất ${record.email} · VM ${shortVm} · mã riêng ${record.ownInvite?.code || "-"}`,
+            "success",
+            { tag: "DONE", worker: cfg.concurrency > 1 ? index : null },
+          );
           emit("account_done", { record, job: activeJob, accounts: accountStore.list() });
         } catch (error) {
           activeJob.failed += 1;
+          let readableErr = humanizeRunError(error);
+          const isIpBlock = error?.museErrorType === "registrationBlocked" || error?.museErrorType === "checkpointRequired";
+          if (isIpBlock && cfg.proxy && typeof refreshProxyInfo === "function" && !controller?.signal?.aborted) {
+            const ipInfo = await refreshProxyInfo(cfg.proxy, { signal: controller?.signal, timeoutMs: 6000 }).catch(() => null);
+            const stats = trackIp(ipInfo?.query, "fail");
+            readableErr = formatBlockedError(error, ipInfo, stats);
+          }
           if (cfg.concurrency === 1) {
             const runningStep = activeJob.steps.find((s) => s.state === "running");
             if (runningStep) {
               runningStep.state = "error";
-              runningStep.detail = error.message;
+              runningStep.detail = readableErr;
             }
           }
-          pushLog(`Lỗi tài khoản ${index}: ${error.message}`, "error");
-          emit("account_fail", { error: error.message, job: activeJob });
+          const prefix = cfg.count > 1 ? `Tài khoản #${index} · ` : "";
+          pushLog(`${prefix}${readableErr}`, "error", { tag: "FAIL", worker: cfg.concurrency > 1 ? index : null });
+          emit("account_fail", { error: readableErr, job: activeJob });
         }
       },
     });
 
     runWork
-      .catch((err) => pushLog(`Lỗi job: ${err.message}`, "error"))
+      .catch((err) => pushLog(`Lỗi tiến trình: ${err.message}`, "error", { tag: "FAIL" }))
       .finally(() => {
         activeJob.running = false;
         activeJob.finishedAt = new Date().toISOString();
         controller = null;
-        pushLog(`Kết thúc batch: ${activeJob.succeeded}/${activeJob.total} thành công, ${activeJob.failed} lỗi.`);
+        const durationSec = ((Date.now() - startedMs) / 1000).toFixed(1);
+        const endLevel = activeJob.failed === 0 ? "success" : activeJob.succeeded > 0 ? "warn" : "error";
+        pushLog(`Kết thúc phiên: ${activeJob.succeeded}/${activeJob.total} thành công · ${activeJob.failed} lỗi (${durationSec}s)`, endLevel, { tag: "SYS" });
         emit("job_done", { job: activeJob, accounts: accountStore.list() });
       });
 
@@ -188,7 +289,7 @@ function createJobRunner({
     if (!activeJob.running) return false;
     activeJob.stopRequested = true;
     controller?.abort();
-    pushLog("Đã hủy các luồng đang chạy.", "warn");
+    pushLog("Đã gửi lệnh dừng các luồng đang chạy.", "warn", { tag: "STOP" });
     return true;
   }
 
@@ -242,8 +343,34 @@ export function createMuseApp({
     }
   }
 
+  async function refreshProxyInfo(proxy, { signal, timeoutMs = 10_000 } = {}) {
+    const maskedProxy = maskProxyUrl(proxy);
+    const client = createHttpClient({ proxy });
+    let info = null;
+    try {
+      if (typeof client?.checkProxyIp === "function") {
+        info = await client.checkProxyIp({ signal, timeoutMs, retries: 1 });
+      }
+    } catch {} finally {
+      client?.close?.();
+    }
+    lastProxyInfo = info
+      ? { ...info, checkedAt: new Date().toISOString(), proxy: maskedProxy }
+      : { ok: false, proxy: maskedProxy, checkedAt: new Date().toISOString() };
+    emit("proxy", lastProxyInfo);
+    return info;
+  }
+
   const runner = createJobRunner({
-    accountStore, cookiesDir, defaultProxy, mailClient, createHttpClient, runAccountFn, emit,
+    accountStore,
+    cookiesDir,
+    defaultProxy,
+    mailClient,
+    createHttpClient,
+    runAccountFn,
+    refreshProxyInfo,
+    getProxyInfo: () => lastProxyInfo,
+    emit,
   });
 
   async function fetchDomainHealth(forceRefresh) {
@@ -335,13 +462,15 @@ export function createMuseApp({
 
     "POST /api/muse/check-proxy": async (req, res) => {
       const body = await readJsonBody(req).catch(() => ({}));
-      const proxy = body.proxy !== undefined ? String(body.proxy).trim() : defaultProxy;
-      const client = createHttpClient({ proxy });
-      let info = null;
-      try { info = await client.checkProxyIp(); } catch {} finally { client.close?.(); }
-      lastProxyInfo = info ? { ...info, checkedAt: new Date().toISOString(), proxy } : { ok: false, proxy, checkedAt: new Date().toISOString() };
-      emit("proxy", lastProxyInfo);
-      return sendJson(res, 200, { ok: Boolean(info), proxy, info });
+      let proxy;
+      try {
+        proxy = validateProxyUrl(body.proxy !== undefined ? body.proxy : defaultProxy);
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message });
+      }
+      const maskedProxy = maskProxyUrl(proxy);
+      const info = await refreshProxyInfo(proxy, { timeoutMs: 10_000 });
+      return sendJson(res, 200, { ok: Boolean(info), proxy: maskedProxy, info });
     },
 
     "GET /api/muse/accounts": (_req, res) => {
@@ -362,7 +491,11 @@ export function createMuseApp({
     "POST /api/muse/run": async (req, res) => {
       const body = await readJsonBody(req).catch(() => null);
       if (!body) return sendJson(res, 400, { ok: false, error: "JSON không hợp lệ." });
-      if (!(await runner.start(body))) return sendJson(res, 409, { ok: false, error: "Đang có tiến trình chạy." });
+      try {
+        if (!(await runner.start(body))) return sendJson(res, 409, { ok: false, error: "Đang có tiến trình chạy." });
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message });
+      }
       return sendJson(res, 202, { ok: true, job: runner.getJob() });
     },
 
@@ -373,8 +506,13 @@ export function createMuseApp({
     "POST /api/muse/accounts/redeem": async (req, res) => {
       const body = await readJsonBody(req).catch(() => null);
       const inviteCode = String(body?.inviteCode || "").trim();
-      const proxy = body?.proxy !== undefined ? String(body.proxy).trim() : defaultProxy;
       if (!body?.email || !inviteCode) return sendJson(res, 400, { ok: false, error: "Thiếu email hoặc inviteCode." });
+      let proxy;
+      try {
+        proxy = validateProxyUrl(body?.proxy !== undefined ? body.proxy : defaultProxy);
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message });
+      }
 
       return withSavedAccount(body.email, proxy, res, async (account, httpClient) => {
         const result = await redeemFn({ httpClient, inviteCode });
@@ -391,8 +529,13 @@ export function createMuseApp({
 
     "POST /api/muse/accounts/activate-invite": async (req, res) => {
       const body = await readJsonBody(req).catch(() => null);
-      const proxy = body?.proxy !== undefined ? String(body.proxy).trim() : defaultProxy;
       if (!body?.email) return sendJson(res, 400, { ok: false, error: "Thiếu email." });
+      let proxy;
+      try {
+        proxy = validateProxyUrl(body?.proxy !== undefined ? body.proxy : defaultProxy);
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message });
+      }
 
       return withSavedAccount(body.email, proxy, res, async (account, httpClient) => {
         const result = await activateOwnInviteFn({ httpClient });

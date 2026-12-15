@@ -4,7 +4,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" id="meta-theme-color" content="#eef2f7">
+  <meta name="theme-color" id="meta-theme-color" content="#eaf0f8">
   <title>Buff Token Muse &amp; VM</title>
   <script>
     (() => {
@@ -13,7 +13,7 @@
         const dark = saved ? saved === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
         document.documentElement.dataset.theme = dark ? "dark" : "light";
         const meta = document.getElementById("meta-theme-color");
-        if (meta && dark) meta.setAttribute("content", "#090d16");
+        if (meta && dark) meta.setAttribute("content", "#060a13");
       } catch { }
     })();
   </script>
@@ -22,6 +22,15 @@
 </head>
 
 <body>
+  <!-- Ambient non-blocking atmospheric layers -->
+  <div class="ambient-stage" aria-hidden="true">
+    <div class="ambient-grid"></div>
+    <div class="ambient-orb ambient-orb-a"></div>
+    <div class="ambient-orb ambient-orb-b"></div>
+    <div class="ambient-orb ambient-orb-c"></div>
+    <canvas id="fx-canvas" class="ambient-canvas"></canvas>
+  </div>
+
   <svg class="svg-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
     <defs>
       <symbol id="ic-brand" viewBox="0 0 24 24">
@@ -118,10 +127,23 @@
           d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"
           fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
       </symbol>
+      <symbol id="ic-bolt" viewBox="0 0 24 24">
+        <path d="M13 2.5 5.5 13h5.5l-1 8.5L18.5 11H13l0-8.5Z" fill="none" stroke="currentColor" stroke-width="1.8"
+          stroke-linejoin="round" />
+      </symbol>
+      <symbol id="ic-clock" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8" />
+        <path d="M12 7.5V12l3 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+          stroke-linejoin="round" />
+      </symbol>
+      <symbol id="ic-info" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8" />
+        <path d="M12 11v5M12 8h.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+      </symbol>
     </defs>
   </svg>
 
-  <header class="topbar">
+  <header class="topbar reveal-header">
     <div class="container topbar-inner">
       <div class="brand-group">
         <span class="brand-mark" aria-hidden="true">
@@ -131,15 +153,20 @@
         </span>
         <div class="brand-copy">
           <strong class="brand-title">Buff Token Muse</strong>
+          <span class="live-chip" id="sse-pill" title="Kết nối sự kiện thời gian thực (SSE)">
+            <i class="live-dot" aria-hidden="true"></i>
+            <span id="sse-status-text">Live</span>
+          </span>
         </div>
       </div>
 
       <div class="telemetry-bar" aria-label="Trạng thái kết nối">
-        <div class="status-pill" id="mail-pill">
+        <div class="status-pill is-clickable" id="mail-pill" role="button" tabindex="0"
+          title="Nhấn để xem danh sách DNS MX domain">
           <i class="status-dot" aria-hidden="true"></i>
           <span class="pill-label" id="mail-status-text">Đang kiểm tra Mail…</span>
           <button class="pill-chip" id="dead-domains-btn" type="button" hidden
-            title="Xem chi tiết danh sách domain"></button>
+            title="Xem chi tiết danh sách domain lỗi"></button>
           <span class="pill-sep" aria-hidden="true"></span>
           <a id="mail-open-link" class="pill-link" href="http://127.0.0.1:8787" target="_blank" rel="noreferrer">
             <span>Hộp thư</span>
@@ -154,7 +181,7 @@
           <span class="pill-label mono" id="proxy-status-text">Proxy chưa kiểm tra</span>
           <span class="pill-sep" aria-hidden="true"></span>
           <button class="pill-action" id="check-proxy-btn" type="button">
-            <svg class="ic ic-xs">
+            <svg class="ic ic-xs" id="check-proxy-icon">
               <use href="#ic-refresh" />
             </svg>
             <span>Kiểm tra</span>
@@ -172,8 +199,8 @@
   </header>
 
   <main class="container main-stack">
-    <section class="kpi-strip" aria-label="Tổng quan tài khoản">
-      <article class="kpi-cell">
+    <section class="kpi-grid" aria-label="Tổng quan tài khoản">
+      <article class="kpi-card spotlight-card reveal-item" style="--stagger: 1">
         <div class="kpi-head">
           <span class="kpi-label">Tổng tài khoản</span>
           <span class="kpi-icon"><svg class="ic ic-sm">
@@ -184,9 +211,12 @@
           <strong class="kpi-value" id="stat-total">0</strong>
           <span class="kpi-meta" id="stat-total-meta">Lưu trữ cục bộ</span>
         </div>
+        <div class="kpi-meter" aria-hidden="true">
+          <span class="kpi-meter-fill is-neutral" id="meter-total" style="width: 100%"></span>
+        </div>
       </article>
 
-      <article class="kpi-cell">
+      <article class="kpi-card spotlight-card reveal-item" style="--stagger: 2">
         <div class="kpi-head">
           <span class="kpi-label">Đã kích hoạt VM</span>
           <span class="kpi-icon is-ok"><svg class="ic ic-sm">
@@ -197,9 +227,12 @@
           <strong class="kpi-value is-ok" id="stat-activated">0</strong>
           <span class="kpi-badge is-ok" id="stat-activated-pct">0%</span>
         </div>
+        <div class="kpi-meter" aria-hidden="true">
+          <span class="kpi-meter-fill is-ok" id="meter-activated" style="width: 0%"></span>
+        </div>
       </article>
 
-      <article class="kpi-cell">
+      <article class="kpi-card spotlight-card reveal-item" style="--stagger: 3">
         <div class="kpi-head">
           <span class="kpi-label">Đã nhập mã mời</span>
           <span class="kpi-icon is-accent"><svg class="ic ic-sm">
@@ -210,33 +243,46 @@
           <strong class="kpi-value is-accent" id="stat-redeemed">0</strong>
           <span class="kpi-meta" id="stat-redeemed-meta">0/0 đã buff</span>
         </div>
+        <div class="kpi-meter" aria-hidden="true">
+          <span class="kpi-meter-fill is-accent" id="meter-redeemed" style="width: 0%"></span>
+        </div>
       </article>
 
-      <article class="kpi-cell">
+      <article class="kpi-card spotlight-card reveal-item" style="--stagger: 4">
         <div class="kpi-head">
           <span class="kpi-label">Mã mời riêng</span>
-          <span class="kpi-icon is-ok"><svg class="ic ic-sm">
+          <span class="kpi-icon is-teal"><svg class="ic ic-sm">
               <use href="#ic-key" />
             </svg></span>
         </div>
         <div class="kpi-foot">
-          <strong class="kpi-value" id="stat-own-invite">0</strong>
+          <strong class="kpi-value is-teal" id="stat-own-invite">0</strong>
           <span class="kpi-meta" id="stat-own-uses">0/0 lượt</span>
+        </div>
+        <div class="kpi-meter" aria-hidden="true">
+          <span class="kpi-meter-fill is-teal" id="meter-own" style="width: 0%"></span>
         </div>
       </article>
     </section>
 
     <section class="workspace-grid">
-      <form class="panel launcher-panel" id="run-form">
+      <form class="panel spotlight-card launcher-panel reveal-item" id="run-form" style="--stagger: 5">
         <div class="panel-head">
           <div>
             <h2>Cấu hình chạy</h2>
             <p>Lấy email &amp; OTP tự động từ Worker Mail, kích hoạt Muse qua proxy.</p>
           </div>
-          <span class="panel-tag">Batch Runner</span>
+          <span class="panel-tag">
+            <svg class="ic ic-xs">
+              <use href="#ic-bolt" />
+            </svg>
+            <span>Batch</span>
+          </span>
         </div>
 
         <div class="form-section">
+          <div class="section-divider"><span>Thông số lô chạy</span></div>
+
           <div class="form-row-2">
             <div class="field">
               <div class="field-top">
@@ -260,11 +306,14 @@
             </div>
           </div>
 
+          <div class="section-divider"><span>Vùng &amp; kết nối</span></div>
+
           <div class="form-row-2">
             <div class="field">
               <span class="field-label">Region OTP</span>
               <input id="input-region" type="hidden" value="JP">
               <div class="segmented" id="region-segmented" role="radiogroup" aria-label="Region gửi OTP">
+                <span class="pill-glider" aria-hidden="true"></span>
                 <button class="seg-btn is-active" type="button" role="radio" aria-checked="true" data-region="JP">JP ·
                   Nhật</button>
                 <button class="seg-btn" type="button" role="radio" aria-checked="false" data-region="US">US ·
@@ -281,9 +330,9 @@
 
           <div class="field">
             <label for="input-proxy">HTTP Proxy</label>
-            <input id="input-proxy" class="inset-input mono" type="text" value="http://127.0.0.1:60000"
-              placeholder="http://127.0.0.1:60000">
-            <span class="field-hint">Để trống nếu chạy kết nối trực tiếp không qua proxy.</span>
+            <input id="input-proxy" class="inset-input mono" type="text" value=""
+              placeholder="http://user:pass@ip:port hoặc ip:port:user:pass">
+            <span class="field-hint">Hỗ trợ cả định dạng <code>ip:port:user:pass</code>; để trống nếu chạy trực tiếp.</span>
           </div>
         </div>
 
@@ -312,11 +361,12 @@
         </div>
 
         <div class="launcher-actions">
-          <button class="btn btn-primary" id="start-btn" type="submit">
+          <button class="btn btn-primary btn-sheen" id="start-btn" type="submit" title="Bắt đầu chạy (Ctrl + Enter)">
             <svg class="ic ic-sm">
               <use href="#ic-play" />
             </svg>
             <span>Bắt đầu chạy</span>
+            <kbd class="btn-kbd" aria-hidden="true">Ctrl ↵</kbd>
           </button>
           <button class="btn btn-danger" id="stop-btn" type="button" disabled>
             <svg class="ic ic-sm">
@@ -327,13 +377,20 @@
         </div>
       </form>
 
-      <section class="panel pipeline-panel" aria-labelledby="pipeline-title">
+      <section class="panel spotlight-card pipeline-panel reveal-item" id="pipeline-panel"
+        aria-labelledby="pipeline-title" style="--stagger: 6">
         <div class="panel-head">
           <div>
             <h2 id="pipeline-title">Tiến trình trực tiếp</h2>
             <p id="job-subtitle">Sẵn sàng nhận lệnh chạy mới.</p>
           </div>
           <div class="pipeline-meta">
+            <span class="elapsed-chip mono" id="job-elapsed" hidden>
+              <svg class="ic ic-xs">
+                <use href="#ic-clock" />
+              </svg>
+              <span id="job-elapsed-text">00:00</span>
+            </span>
             <span class="progress-readout mono" id="job-progress-text">0/0</span>
             <span class="job-badge" id="job-badge">
               <i class="badge-dot" aria-hidden="true"></i>
@@ -346,9 +403,10 @@
           <div class="progress-fill" id="job-progress-fill"></div>
         </div>
 
-        <div class="console-shell">
+        <div class="console-shell" id="console-shell">
           <div class="console-bar">
             <div class="console-title">
+              <span class="term-dots" aria-hidden="true"><i></i><i></i><i></i></span>
               <svg class="ic ic-xs">
                 <use href="#ic-terminal" />
               </svg>
@@ -356,6 +414,12 @@
               <span class="console-count mono" id="log-count">0 dòng</span>
             </div>
             <div class="console-tools">
+              <button class="console-btn" id="copy-logs-btn" type="button" title="Sao chép toàn bộ nhật ký hiện tại">
+                <svg class="ic ic-xs">
+                  <use href="#ic-copy" />
+                </svg>
+                <span>Copy</span>
+              </button>
               <button class="console-btn" id="toggle-wrap-btn" type="button" aria-pressed="false"
                 title="Bật/tắt ngắt dòng tự động trong console">
                 <svg class="ic ic-xs">
@@ -372,11 +436,16 @@
             </div>
           </div>
           <div class="log-box" id="log-box" role="log" aria-live="polite"></div>
+          <button class="scroll-tail-btn" id="scroll-tail-btn" type="button" hidden
+            title="Cuộn xuống dòng nhật ký mới nhất">
+            <span>Xuống cuối ↓</span>
+          </button>
         </div>
       </section>
     </section>
 
-    <section class="panel inventory-panel" aria-labelledby="inventory-title">
+    <section class="panel spotlight-card inventory-panel reveal-item" aria-labelledby="inventory-title"
+      style="--stagger: 7">
       <div class="inventory-head">
         <div class="inventory-title-group">
           <div class="title-with-count">
@@ -392,22 +461,36 @@
               <use href="#ic-search" />
             </svg>
             <input class="inset-input search-input" id="search-input" type="search"
-              placeholder="Tìm email, mã mời, FRL/VM ID…">
+              placeholder="Tìm email, mã mời, VM ID…" autocomplete="off">
+            <kbd class="search-kbd" id="search-kbd" aria-hidden="true">/</kbd>
+            <button class="search-clear-btn" id="search-clear-btn" type="button" hidden aria-label="Xóa từ khóa">×</button>
           </div>
 
           <input id="filter-select" type="hidden" value="all">
           <div class="filter-tabs" id="filter-tabs" role="tablist" aria-label="Lọc trạng thái tài khoản">
-            <button class="filter-tab is-active" type="button" role="tab" aria-selected="true" data-filter="all">Tất
-              cả</button>
-            <button class="filter-tab" type="button" role="tab" aria-selected="false" data-filter="activated">VM
-              Active</button>
-            <button class="filter-tab" type="button" role="tab" aria-selected="false" data-filter="redeemed">Đã
-              buff</button>
-            <button class="filter-tab" type="button" role="tab" aria-selected="false" data-filter="unredeemed">Chưa
-              buff</button>
+            <span class="pill-glider" aria-hidden="true"></span>
+            <button class="filter-tab is-active" type="button" role="tab" aria-selected="true" data-filter="all">
+              <span>Tất cả</span><em class="tab-count mono" id="tab-count-all">0</em>
+            </button>
+            <button class="filter-tab" type="button" role="tab" aria-selected="false" data-filter="activated">
+              <span>VM Active</span><em class="tab-count mono" id="tab-count-activated">0</em>
+            </button>
+            <button class="filter-tab" type="button" role="tab" aria-selected="false" data-filter="redeemed">
+              <span>Đã buff</span><em class="tab-count mono" id="tab-count-redeemed">0</em>
+            </button>
+            <button class="filter-tab" type="button" role="tab" aria-selected="false" data-filter="unredeemed">
+              <span>Chưa buff</span><em class="tab-count mono" id="tab-count-unredeemed">0</em>
+            </button>
           </div>
 
           <div class="export-group">
+            <button class="btn btn-secondary btn-sm" id="copy-all-invites-btn" type="button"
+              title="Sao chép toàn bộ mã mời riêng đang lọc">
+              <svg class="ic ic-xs">
+                <use href="#ic-copy" />
+              </svg>
+              <span>Copy mã</span>
+            </button>
             <a class="btn btn-secondary btn-sm" href="/api/muse/accounts/export?format=csv">
               <svg class="ic ic-xs">
                 <use href="#ic-download" />
@@ -444,7 +527,24 @@
             </svg></span>
           <strong id="empty-title">Chưa có tài khoản nào</strong>
           <p id="empty-desc">Nhấn "Bắt đầu chạy" để tạo và kích hoạt tài khoản đầu tiên.</p>
+          <button class="btn btn-secondary btn-sm empty-reset-btn" id="reset-filter-btn" type="button" hidden>Đặt lại bộ lọc</button>
         </div>
+      </div>
+
+      <div class="table-footer" id="table-footer" hidden>
+        <div class="table-footer-left">
+          <span class="page-info mono" id="page-info-text">1–10 / 0</span>
+          <label class="page-size-wrap" for="page-size-select">
+            <span>Hiển thị</span>
+            <select id="page-size-select" class="page-size-select mono" aria-label="Số tài khoản mỗi trang">
+              <option value="10" selected>10</option>
+              <option value="20">20</option>
+              <option value="50">50</option>
+            </select>
+            <span>/ trang</span>
+          </label>
+        </div>
+        <nav class="pagination" id="pagination" aria-label="Phân trang tài khoản"></nav>
       </div>
     </section>
   </main>
@@ -469,7 +569,7 @@
       </div>
       <div class="dialog-foot">
         <button class="btn btn-secondary" type="button" data-close-dialog="redeem-dialog">Hủy</button>
-        <button class="btn btn-primary" id="redeem-submit-btn" type="submit">Xác nhận nhập mã</button>
+        <button class="btn btn-primary btn-sheen" id="redeem-submit-btn" type="submit">Xác nhận nhập mã</button>
       </div>
     </form>
   </dialog>
@@ -516,7 +616,15 @@
     </div>
   </dialog>
 
-  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <div class="toast" id="toast" role="status" aria-live="polite">
+    <span class="toast-icon" id="toast-icon" aria-hidden="true">
+      <svg class="ic ic-xs">
+        <use href="#ic-info" />
+      </svg>
+    </span>
+    <span class="toast-msg" id="toast-msg"></span>
+    <span class="toast-bar" aria-hidden="true"></span>
+  </div>
 </body>
 
 </html>

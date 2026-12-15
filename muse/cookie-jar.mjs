@@ -97,7 +97,7 @@ export class CookieJar {
     for (const raw of list) {
       const parsed = parseSetCookieWithHost(raw, host, nowSec);
       if (!parsed) continue;
-      const key = `${parsed.domain}|${parsed.path}|${parsed.name}`;
+      const key = `${parsed.domain}|${parsed.includeSubdomains ? 1 : 0}|${parsed.path}|${parsed.name}`;
       if (parsed.expiresAt > 0 && parsed.expiresAt <= nowSec) {
         this.cookies.delete(key);
       } else {
@@ -124,7 +124,7 @@ export class CookieJar {
       matched.push(c);
     }
 
-    matched.sort((a, b) => b.path.length - a.path.length);
+    matched.sort((a, b) => (b.path.length - a.path.length) || (Number(a.includeSubdomains) - Number(b.includeSubdomains)));
     return matched.map((c) => `${c.name}=${c.value}`).join("; ");
   }
 
@@ -160,7 +160,7 @@ export class CookieJar {
       const secure = rawSec.toUpperCase() === "TRUE";
       const expiresAt = Number(rawExp) || 0;
       const value = rest.join("\t");
-      jar.cookies.set(`${domain}|${path}|${name}`, { domain, includeSubdomains, path, secure, httpOnly, expiresAt, name, value });
+      jar.cookies.set(`${domain}|${includeSubdomains ? 1 : 0}|${path}|${name}`, { domain, includeSubdomains, path, secure, httpOnly, expiresAt, name, value });
     }
     return jar;
   }

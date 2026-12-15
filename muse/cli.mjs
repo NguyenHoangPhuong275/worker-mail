@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createWorkerMailClient, loadWorkerMailConfig } from "./mail-client.mjs";
-import { createMuseHttpClient } from "./http-client.mjs";
+import { createMuseHttpClient, maskProxyUrl, validateProxyUrl } from "./http-client.mjs";
 import { runConcurrentBatch } from "./muse-flow.mjs";
 import { DEFAULT_MUSE_PATHS, runManagedAccount } from "./runner.mjs";
 import { appendAccount } from "./store.mjs";
@@ -45,7 +45,7 @@ export function parseCliArgs(argv) {
     else if (arg === "--concurrency") options.concurrency = parseIntFlag(nextValue(i++, arg), arg, 1, 10);
     else if (arg === "--invite-code") options.inviteCode = nextValue(i++, arg).trim();
     else if (arg === "--no-own-invite") options.activateOwnInvite = false;
-    else if (arg === "--proxy") options.proxy = nextValue(i++, arg);
+    else if (arg === "--proxy") options.proxy = validateProxyUrl(nextValue(i++, arg));
     else if (arg === "--direct") options.proxy = "";
     else if (arg === "--mail-url") options.mailUrl = nextValue(i++, arg);
     else if (arg === "--region") options.region = nextValue(i++, arg).toUpperCase();
@@ -90,7 +90,7 @@ async function main() {
   const proxyInfo = await probeClient.checkProxyIp().catch(() => null);
   probeClient.close();
   console.log(
-    `[init] worker-mail=${mailConfig.baseUrl} proxy=${options.proxy || "direct"} concurrency=${options.concurrency}` +
+    `[init] worker-mail=${mailConfig.baseUrl} proxy=${maskProxyUrl(options.proxy) || "direct"} concurrency=${options.concurrency}` +
       (proxyInfo ? ` ip=${proxyInfo.query} (${proxyInfo.countryCode}/${proxyInfo.isp})` : ""),
   );
 

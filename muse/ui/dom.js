@@ -22,18 +22,31 @@ export function icon(id, cls = "ic ic-xs") {
   return svg;
 }
 
-export function toast(msg) {
+export function toast(msg, variant = "info") {
   const node = $("toast");
-  node.textContent = msg;
+  const msgEl = $("toast-msg");
+  const iconWrap = $("toast-icon");
+  if (!node || !msgEl) return;
+
+  msgEl.textContent = msg;
+  const iconId = variant === "ok" ? "ic-check" : "ic-info";
+  iconWrap?.replaceChildren(icon(iconId, "ic ic-xs"));
+
+  // Restart countdown animation cleanly
+  node.classList.remove("is-visible", "is-ok", "is-err");
+  if (variant === "ok") node.classList.add("is-ok");
+  else if (variant === "err") node.classList.add("is-err");
+  void node.offsetWidth;
   node.classList.add("is-visible");
+
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => node.classList.remove("is-visible"), 2400);
+  toastTimer = setTimeout(() => node.classList.remove("is-visible"), 2450);
 }
 
 export async function copyText(value, label, btn) {
   try {
     await navigator.clipboard.writeText(value);
-    toast(`Đã sao chép ${label}: ${value}`);
+    toast(`Đã sao chép ${label}: ${value.length > 42 ? `${value.slice(0, 42)}…` : value}`, "ok");
     if (btn) {
       clearTimeout(Number(btn.dataset.copyTimer || 0));
       btn.classList.add("is-copied");
@@ -44,7 +57,7 @@ export async function copyText(value, label, btn) {
       }, 1400));
     }
   } catch {
-    toast("Không thể tự sao chép.");
+    toast("Không thể tự sao chép.", "err");
   }
 }
 
@@ -74,7 +87,7 @@ export function applyTheme(theme, persist = false) {
   const isDark = theme === "dark";
   document.documentElement.dataset.theme = isDark ? "dark" : "light";
   const meta = $("meta-theme-color");
-  if (meta) meta.setAttribute("content", isDark ? "#090d16" : "#eef2f7");
+  if (meta) meta.setAttribute("content", isDark ? "#060a13" : "#eaf0f8");
   const btn = $("theme-toggle-btn");
   if (btn) {
     btn.setAttribute("aria-pressed", String(isDark));
@@ -98,7 +111,11 @@ export function initTheme() {
   applyTheme(initial, false);
 
   $("theme-toggle-btn")?.addEventListener("click", () => {
+    const btn = $("theme-toggle-btn");
     const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    btn.classList.remove("is-flipping");
+    void btn.offsetWidth;
+    btn.classList.add("is-flipping");
     applyTheme(next, true);
   });
 

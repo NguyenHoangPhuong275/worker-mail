@@ -19,9 +19,56 @@ const BASE_CHROME_HEADERS = Object.freeze({
   "sec-ch-prefers-color-scheme": "dark",
 });
 
+/** Normalizes proxy strings including `host:port:user:pass`, `host:port`, and standard HTTP URLs. */
+export function normalizeProxyUrl(raw) {
+  const value = String(raw || "").trim();
+  if (!value) return "";
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) return value;
+
+  const fourPart = value.match(/^([^:/@\s]+):(\d{1,5}):([^:\s]+):(.+)$/);
+  if (fourPart) {
+    const [, host, port, user, pass] = fourPart;
+    return `http://${encodeURIComponent(user)}:${encodeURIComponent(pass)}@${host}:${port}`;
+  }
+  if (/^[^:/@\s]+:[^@\s]*@[^:/@\s]+:\d{1,5}$/.test(value) || /^[^:/@\s]+:\d{1,5}$/.test(value)) {
+    return `http://${value}`;
+  }
+  return value;
+}
+
+/** Validates and normalizes an optional proxy string; throws a descriptive error on malformed input. */
+export function validateProxyUrl(raw) {
+  const normalized = normalizeProxyUrl(raw);
+  if (!normalized) return "";
+  let parsed;
+  try {
+    parsed = new URL(normalized);
+  } catch {
+    throw new Error("Định dạng HTTP Proxy không hợp lệ (dùng http://ip:port hoặc ip:port:user:pass).");
+  }
+  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname) {
+    throw new Error("Proxy chỉ hỗ trợ giao thức http:// hoặc https:// kèm địa chỉ máy chủ hợp lệ.");
+  }
+  return normalized;
+}
+
+/** Redacts proxy credentials for safe display in logs, SSE payloads, and UI tooltips. */
+export function maskProxyUrl(raw) {
+  const normalized = normalizeProxyUrl(raw);
+  if (!normalized) return "";
+  try {
+    const parsed = new URL(normalized);
+    const port = parsed.port ? `:${parsed.port}` : "";
+    return `${parsed.protocol}//${parsed.hostname}${port}`;
+  } catch {
+    return normalized.replace(/\/\/[^/@\s]+@/, "//***@");
+  }
+}
+
 function parseProxy(proxyUrl) {
-  if (!proxyUrl) return null;
-  const parsed = new URL(proxyUrl);
+  const normalized = validateProxyUrl(proxyUrl);
+  if (!normalized) return null;
+  const parsed = new URL(normalized);
   const auth = parsed.username || parsed.password
     ? "Basic " + Buffer.from(`${decodeURIComponent(parsed.username)}:${decodeURIComponent(parsed.password)}`).toString("base64")
     : "";
@@ -29,7 +76,13 @@ function parseProxy(proxyUrl) {
 }
 
 function createTunnelAgent(proxyConfig) {
-  const agent = new https.Agent({ keepAlive: true, maxSockets: 6, keepAliveMsecs: 15_000 });
+  // Pin proxied sessions to a single keep-alive CONNECT tunnel so rotating proxies cannot jump IPs mid-session
+  // and concurrent calls do not pay an extra slow CONNECT + TLS handshake.
+  const agent = new https.Agent({
+    keepAlive: true,
+    maxSockets: proxyConfig ? 1 : 6,
+    keepAliveMsecs: 15_000,
+  });
   if (!proxyConfig) return agent;
 
   agent.createConnection = (options, cb) => {
@@ -63,11 +116,12 @@ function createTunnelAgent(proxyConfig) {
     options.signal?.addEventListener("abort", onAbort, { once: true });
 
     req.once("timeout", () => req.destroy(Object.assign(new Error("Proxy CONNECT timeout"), { code: "ETIMEDOUT" })));
-    req.once("connect", (res, socket) => {
+    req.once("connect", (res, socket, head) => {
       if (res.statusCode !== 200) {
         socket.destroy();
         return finish(Object.assign(new Error(`Proxy CONNECT failed (${res.statusCode})`), { statusCode: res.statusCode }));
       }
+      if (head && head.length) socket.unshift(head);
       const tlsSocket = tls.connect({ socket, servername: options.host, ALPNProtocols: ["http/1.1"] });
       finish(null, tlsSocket);
     });
@@ -225,9 +279,10 @@ export function createMuseHttpClient({
 
   async function checkProxyIp({ signal, timeoutMs = 10_000, retries = 1 } = {}) {
     const headers = { "User-Agent": userAgent, Accept: "application/json" };
+    const ipApiUrl = "http://ip-api.com/json?fields=status,country,countryCode,region,regionName,city,isp,org,as,hosting,proxy,query";
     for (let attempt = 0; attempt <= retries; attempt++) {
       try {
-        const res = await sendOnce("GET", "http://ip-api.com/json", headers, undefined, signal, timeoutMs);
+        const res = await sendOnce("GET", ipApiUrl, headers, undefined, signal, timeoutMs);
         if (res.status === 200) {
           try { return JSON.parse(res.text); } catch { return null; }
         }
@@ -248,5 +303,5 @@ export function createMuseHttpClient({
     httpsAgent.destroy();
   }
 
-  return { request, checkProxyIp, saveCookies, close, jar, proxy, cookieJarPath };
+  return { request, checkProxyIp, saveCookies, close, jar, proxy: normalizeProxyUrl(proxy), cookieJarPath };
 }

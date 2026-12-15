@@ -159,13 +159,16 @@ export function createWorkerMailClient({
 
   async function resolveMailOtp(mail, encodedEmail, signal) {
     const direct = extractOtpFromMail(mail);
-    if (direct) return { otp: direct.code, source: direct.source, mail };
-    if (mail?.partial && mail.id) {
+    if (direct) return { ok: true, result: { otp: direct.code, source: direct.source, mail } };
+    const missingBody = Boolean(mail?.partial) || (!mail?.text && !mail?.html);
+    if (missingBody && mail?.id) {
       const full = await getJson(`/api/mail/message?to=${encodedEmail}&id=${encodeURIComponent(mail.id)}`, signal);
+      if (full.status !== 200) return { ok: false, result: null };
       const parsed = extractOtpFromMail(full.json?.data);
-      if (parsed) return { otp: parsed.code, source: parsed.source, mail: full.json.data };
+      if (parsed) return { ok: true, result: { otp: parsed.code, source: parsed.source, mail: full.json.data } };
+      return { ok: true, result: null };
     }
-    return null;
+    return { ok: true, result: null };
   }
 
   async function waitForOtp(email, {
@@ -210,8 +213,8 @@ export function createWorkerMailClient({
       function isEligible(mail) {
         if (!mail) return false;
         if (mail.id && excluded?.has(mail.id)) return false;
-        if (minReceivedAt && mail.receivedAt) {
-          const ts = Date.parse(mail.receivedAt);
+        if (minReceivedAt && mail.receivedAt != null) {
+          const ts = typeof mail.receivedAt === "number" ? mail.receivedAt : Date.parse(mail.receivedAt);
           if (Number.isFinite(ts) && ts < minReceivedAt) return false;
         }
         return true;
@@ -224,11 +227,12 @@ export function createWorkerMailClient({
           checkedIds.add(mail.id);
         }
         try {
-          const hit = await resolveMailOtp(mail, encoded, signal);
-          if (hit) {
-            done(hit);
+          const resolved = await resolveMailOtp(mail, encoded, signal);
+          if (resolved.result) {
+            done(resolved.result);
             return true;
           }
+          if (!resolved.ok && mail.id) checkedIds.delete(mail.id);
         } catch {
           if (mail.id) checkedIds.delete(mail.id);
         }
@@ -257,10 +261,15 @@ export function createWorkerMailClient({
           try {
             const msgRes = await getJson(`/api/mail/messages?to=${encoded}`, signal);
             if (msgRes.status === 200) {
-              const list = Array.isArray(msgRes.json?.messages)
-                ? msgRes.json.messages
-                : (msgRes.json?.data ? [msgRes.json.data] : []);
-              for (const candidate of list) {
+              const candidates = [];
+              if (msgRes.json?.data) candidates.push(msgRes.json.data);
+              if (Array.isArray(msgRes.json?.messages)) {
+                const primaryId = msgRes.json?.data?.id;
+                for (const item of msgRes.json.messages) {
+                  if (!primaryId || item?.id !== primaryId) candidates.push(item);
+                }
+              }
+              for (const candidate of candidates) {
                 if (await inspectCandidate(candidate)) return;
               }
             }

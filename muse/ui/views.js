@@ -1,7 +1,20 @@
 import { $, createCopyButton, el, icon } from "./dom.js";
+import { animateNumber } from "./effects.js";
 
-const MAX_LOG_LINES = 200;
+export const MAX_LOG_LINES = 50;
 const EMPTY_LOG_TEXT = "Chờ lệnh chạy để ghi nhật ký theo thời gian thực…";
+const BASE_TITLE = "Buff Token Muse & VM";
+
+let lastTableKey = "";
+let lastAccountsRef = null;
+
+export function maskProxyDisplay(raw) {
+  const value = String(raw || "").trim();
+  if (!value) return "";
+  const fourPart = value.match(/^([^:/@\s]+):(\d{1,5}):[^:\s]+:.+$/);
+  if (fourPart) return `http://${fourPart[1]}:${fourPart[2]}`;
+  return value.replace(/^([a-z][a-z0-9+.-]*:\/\/)?[^/@\s]+@/i, "$1");
+}
 
 function makeBadge(className, label, withDot = false) {
   const span = el("span", `badge ${className}`);
@@ -10,19 +23,100 @@ function makeBadge(className, label, withDot = false) {
   return span;
 }
 
-function buildLogLine(entry) {
+const LOG_TOKEN_RE = /([a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})|(https?:\/\/[^\s·)]+)|(HTTP\s+\d{3})|((?:FRL|VM)\s+[A-Za-z0-9-…]+|IP\s+\d{1,3}(?:\.\d{1,3}){3})|((?:mã(?:\s+(?:buff|mời riêng|riêng))?\s+)([A-Z0-9]{5,12}))/gi;
+
+function appendHighlightedText(container, text) {
+  let cursor = 0;
+  LOG_TOKEN_RE.lastIndex = 0;
+  let match;
+  while ((match = LOG_TOKEN_RE.exec(text)) !== null) {
+    if (match.index > cursor) {
+      container.append(document.createTextNode(text.slice(cursor, match.index)));
+    }
+    const [full, email, url, httpCode, idToken, codeWithPrefix, rawCode] = match;
+    if (email) {
+      container.append(el("span", "tok-email", email));
+    } else if (url) {
+      container.append(el("span", "tok-url", url));
+    } else if (httpCode) {
+      const isErr = /HTTP\s+[45]/.test(httpCode);
+      container.append(el("span", isErr ? "tok-http-err" : "tok-http", httpCode));
+    } else if (idToken) {
+      container.append(el("span", "tok-id", idToken));
+    } else if (codeWithPrefix && rawCode) {
+      const prefix = codeWithPrefix.slice(0, codeWithPrefix.length - rawCode.length);
+      container.append(document.createTextNode(prefix), el("span", "tok-code", rawCode));
+    } else {
+      container.append(document.createTextNode(full));
+    }
+    cursor = match.index + full.length;
+  }
+  if (cursor < text.length) {
+    container.append(document.createTextNode(text.slice(cursor)));
+  }
+}
+
+function buildLogLine(entry, animate = false) {
   const time = entry.ts ? new Date(entry.ts).toLocaleTimeString("vi-VN") : "--:--:--";
-  const row = el("div", `log-line is-${entry.level || "info"}`);
-  row.append(el("span", "log-ts", `[${time}]`), el("span", "log-msg", entry.text));
+  if (entry.level === "divider") {
+    const div = el("div", `log-line is-divider${animate ? " is-enter" : ""}`);
+    div.append(el("span", "log-divider-pill", entry.text || ""));
+    div.dataset.copyLine = `── ${entry.text || ""} ──`;
+    return div;
+  }
+
+  let tag = entry.tag || "";
+  let text = String(entry.text || "");
+  if (!tag) {
+    const match = text.match(/^\[([A-Z]{2,6})\]\s*(.*)$/);
+    if (match) {
+      tag = match[1];
+      text = match[2];
+    } else {
+      tag = entry.level === "error" ? "FAIL" : entry.level === "success" ? "DONE" : "SYS";
+    }
+  }
+  const tagKey = tag.toLowerCase();
+  const row = el("div", `log-line is-${entry.level || "info"}${animate ? " is-enter" : ""}`);
+  row.append(
+    el("span", "log-ts", `[${time}]`),
+    el("span", `log-tag tag-${tagKey}`, tag),
+  );
+  if (entry.worker) row.append(el("span", "log-worker", `#${entry.worker}`));
+  const msgEl = el("span", "log-msg");
+  appendHighlightedText(msgEl, text);
+  row.append(msgEl);
+  row.dataset.copyLine = `[${time}] [${tag}]${entry.worker ? ` [#${entry.worker}]` : ""} ${text}`;
   return row;
 }
 
-/** Incremental O(1) console renderer avoiding full DOM rebuilds on every SSE log event. */
-export function createLogConsole(box, countEl) {
+/** Incremental O(1) console renderer with smart auto-scroll and scroll-to-tail pill. */
+export function createLogConsole(box, countEl, tailBtn) {
   let hiddenCount = 0;
   let lastJobId = null;
   let visibleCount = 0;
   let renderedSignature = "";
+
+  function isNearBottom() {
+    return box.scrollHeight - box.scrollTop - box.clientHeight < 48;
+  }
+
+  function syncTailBtn() {
+    if (!tailBtn) return;
+    tailBtn.hidden = visibleCount === 0 || isNearBottom();
+  }
+
+  function scrollToBottom(smooth = false) {
+    if (smooth && typeof box.scrollTo === "function") {
+      box.scrollTo({ top: box.scrollHeight, behavior: "smooth" });
+    } else {
+      box.scrollTop = box.scrollHeight;
+    }
+    if (tailBtn) tailBtn.hidden = true;
+  }
+
+  box.addEventListener("scroll", syncTailBtn, { passive: true });
+  tailBtn?.addEventListener("click", () => scrollToBottom(true));
 
   function updateCount(n) {
     visibleCount = n;
@@ -30,23 +124,27 @@ export function createLogConsole(box, countEl) {
   }
 
   function stickToBottom(shouldStick) {
-    if (shouldStick || box.scrollTop === 0) box.scrollTop = box.scrollHeight;
+    if (shouldStick || box.scrollTop === 0) scrollToBottom(false);
+    else syncTailBtn();
   }
 
   function showEmpty() {
-    box.replaceChildren(el("div", "log-empty", EMPTY_LOG_TEXT));
+    const empty = el("div", "log-empty");
+    empty.append(el("span", "", EMPTY_LOG_TEXT), el("span", "log-cursor"));
+    box.replaceChildren(empty);
     updateCount(0);
+    syncTailBtn();
   }
 
   function renderFull(logs) {
     const visible = logs.slice(hiddenCount);
-    const shouldStick = box.scrollHeight - box.scrollTop - box.clientHeight < 36;
+    const shouldStick = isNearBottom();
     if (!visible.length) {
       showEmpty();
       return;
     }
     const frag = document.createDocumentFragment();
-    for (const entry of visible) frag.append(buildLogLine(entry));
+    for (const entry of visible) frag.append(buildLogLine(entry, false));
     box.replaceChildren(frag);
     updateCount(visible.length);
     stickToBottom(shouldStick);
@@ -70,9 +168,9 @@ export function createLogConsole(box, countEl) {
     if (hiddenCount > 0 && totalLogsAfterPush >= MAX_LOG_LINES) {
       hiddenCount = Math.max(0, hiddenCount - 1);
     }
-    const shouldStick = box.scrollHeight - box.scrollTop - box.clientHeight < 36;
+    const shouldStick = isNearBottom();
     if (visibleCount === 0) box.replaceChildren();
-    box.append(buildLogLine(entry));
+    box.append(buildLogLine(entry, true));
 
     const maxVisible = MAX_LOG_LINES - hiddenCount;
     while (box.childElementCount > maxVisible && box.firstElementChild) {
@@ -89,7 +187,15 @@ export function createLogConsole(box, countEl) {
     showEmpty();
   }
 
-  return { sync, append, clear };
+  function getVisibleText() {
+    if (visibleCount === 0) return "";
+    return Array.from(box.querySelectorAll(".log-line"))
+      .map((row) => row.dataset.copyLine || row.textContent?.trim() || "")
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  return { sync, append, clear, getVisibleText, scrollToBottom };
 }
 
 export function renderSummary(accounts) {
@@ -110,33 +216,64 @@ export function renderSummary(accounts) {
     }
   }
 
-  $("stat-total").textContent = String(total);
+  const unredeemed = total - redeemed;
+  const activatedPct = total ? Math.round((activated / total) * 100) : 0;
+  const redeemedPct = total ? Math.round((redeemed / total) * 100) : 0;
+  const ownPct = total ? Math.round((ownCount / total) * 100) : 0;
+
+  animateNumber($("stat-total"), total);
   $("stat-total-meta").textContent = total ? "Lưu trong accounts.jsonl" : "Chưa có dữ liệu";
-  $("stat-activated").textContent = String(activated);
-  $("stat-activated-pct").textContent = total ? `${Math.round((activated / total) * 100)}%` : "0%";
-  $("stat-redeemed").textContent = String(redeemed);
+  animateNumber($("stat-activated"), activated);
+  animateNumber($("stat-activated-pct"), activatedPct, (v) => `${Math.round(v)}%`);
+  animateNumber($("stat-redeemed"), redeemed);
   $("stat-redeemed-meta").textContent = `${redeemed}/${total} đã buff`;
-  $("stat-own-invite").textContent = String(ownCount);
+  animateNumber($("stat-own-invite"), ownCount);
   $("stat-own-uses").textContent = `${usedTotal}/${maxTotal} lượt`;
+
+  $("meter-total").style.width = total ? "100%" : "0%";
+  $("meter-activated").style.width = `${activatedPct}%`;
+  $("meter-redeemed").style.width = `${redeemedPct}%`;
+  $("meter-own").style.width = `${ownPct}%`;
+
+  // Update per-tab filter counters in the same pass
+  const tabCounts = { all: total, activated, redeemed, unredeemed };
+  for (const [key, count] of Object.entries(tabCounts)) {
+    const node = $(`tab-count-${key}`);
+    if (node) node.textContent = String(count);
+  }
 }
 
-export function renderProxy(info) {
+export function renderProxy(info, configuredProxy = "") {
   const pill = $("proxy-pill");
   const text = $("proxy-status-text");
+  const safeConfigured = maskProxyDisplay(configuredProxy);
   if (!info) {
+    if (!safeConfigured) {
+      pill.className = "status-pill is-warn";
+      text.textContent = "Trực tiếp · không proxy";
+      text.title = "Đang để trống HTTP Proxy (chạy kết nối trực tiếp)";
+      return;
+    }
     pill.className = "status-pill";
     text.textContent = "Proxy chưa kiểm tra";
-    text.title = "";
+    text.title = safeConfigured;
     return;
   }
   if (info.query) {
-    pill.className = "status-pill is-ok";
-    text.textContent = `${info.query} · ${info.countryCode}`;
-    text.title = `Proxy IP: ${info.query} (${info.countryCode} · ${info.isp})`;
+    if (info.hosting || info.proxy) {
+      const flagLabel = info.hosting && info.proxy ? "DC/Proxy" : info.hosting ? "DC" : "Proxy";
+      pill.className = "status-pill is-warn";
+      text.textContent = `${info.query} · ${info.countryCode} (${flagLabel})`;
+      text.title = `IP bị đánh dấu ${flagLabel}: ${info.query} (${info.countryCode} · ${info.isp}) — dễ dính checkpoint Meta`;
+    } else {
+      pill.className = "status-pill is-ok";
+      text.textContent = `${info.query} · ${info.countryCode}`;
+      text.title = `Proxy IP: ${info.query} (${info.countryCode} · ${info.isp})`;
+    }
   } else {
     pill.className = "status-pill is-err";
-    text.textContent = "Proxy lỗi (502)";
-    text.title = `Proxy ${info.proxy || ""} không phản hồi`;
+    text.textContent = info.error ? "Proxy không hợp lệ" : "Proxy lỗi (502)";
+    text.title = info.error || `Proxy ${maskProxyDisplay(info.proxy) || safeConfigured} không phản hồi`;
   }
 }
 
@@ -147,21 +284,29 @@ export function renderMailStatus(workerMail) {
 
   if (workerMail?.ok) {
     const dead = workerMail.deadDomains || [];
-    mailPill.className = dead.length ? "status-pill is-warn" : "status-pill is-ok";
+    mailPill.className = dead.length ? "status-pill is-warn is-clickable" : "status-pill is-ok is-clickable";
     statusText.textContent = dead.length
       ? `Mail: ${workerMail.domainCount}/${workerMail.totalDomains} MX`
       : `Mail: OK · ${workerMail.domainCount} MX`;
     statusText.title = dead.length
       ? `Đã lọc ${dead.length} domain lỗi: ${dead.map((d) => `${d.domain} (${d.reason})`).join(", ")}`
-      : `${workerMail.domainCount} domain hoạt động bình thường`;
+      : `${workerMail.domainCount} domain hoạt động bình thường — nhấn để xem danh sách`;
     deadBtn.hidden = dead.length === 0;
     if (dead.length) deadBtn.textContent = `${dead.length} lỗi`;
   } else {
-    mailPill.className = "status-pill is-err";
+    mailPill.className = "status-pill is-err is-clickable";
     statusText.textContent = "Mail: Mất kết nối";
     statusText.title = "";
     deadBtn.hidden = true;
   }
+}
+
+export function renderSseStatus(connected) {
+  const pill = $("sse-pill");
+  const text = $("sse-status-text");
+  if (!pill || !text) return;
+  pill.classList.toggle("is-reconnecting", !connected);
+  text.textContent = connected ? "Live" : "Kết nối lại…";
 }
 
 function computeProgressPercent(job) {
@@ -189,9 +334,12 @@ export function renderJobHeader(job) {
 
   $("start-btn").disabled = running;
   $("stop-btn").disabled = !running;
+  $("pipeline-panel")?.classList.toggle("is-running", running);
+  $("console-shell")?.classList.toggle("is-running", running);
 
   const badge = $("job-badge");
-  badge.className = `job-badge${running ? " is-running" : doneMode ? " is-done" : ""}`;
+  const doneClass = !doneMode ? "" : job.failed === 0 ? " is-done" : job.succeeded > 0 ? " is-warn" : " is-err";
+  badge.className = `job-badge${running ? " is-running" : doneClass}`;
   $("job-badge-text").textContent = running
     ? `Đang chạy ${job.currentIndex}/${job.total}`
     : doneMode
@@ -202,21 +350,27 @@ export function renderJobHeader(job) {
   $("job-progress-text").textContent = job?.total ? `${job.succeeded + job.failed}/${job.total} · ${pct}%` : "0/0";
   const fill = $("job-progress-fill");
   fill.style.width = `${pct}%`;
-  fill.className = `progress-fill${doneMode ? (job.failed > 0 ? " is-warn" : " is-done") : ""}`;
+  fill.className = `progress-fill${running ? " is-active" : doneMode ? (job.failed === 0 ? " is-done" : job.succeeded > 0 ? " is-warn" : " is-err") : ""}`;
 
   if (running) {
-    $("job-subtitle").textContent = job.currentEmail
-      ? `Tài khoản ${job.currentIndex}/${job.total}: ${job.currentEmail}`
-      : `Đang khởi tạo tài khoản ${job.currentIndex}/${job.total}…`;
+    const activeStep = Array.isArray(job.steps) ? job.steps.find((s) => s.state === "running") : null;
+    const parts = [`Tài khoản ${job.currentIndex}/${job.total}`];
+    if (activeStep?.label) parts.push(activeStep.label);
+    if (job.currentEmail) parts.push(job.currentEmail);
+    $("job-subtitle").textContent = parts.join(" · ");
+    document.title = `[${job.currentIndex}/${job.total} · ${pct}%] Buff Token Muse`;
   } else if (job?.finishedAt) {
     $("job-subtitle").textContent = `Lần chạy gần nhất: ${job.succeeded}/${job.total} thành công, ${job.failed} lỗi.`;
+    const prefix = job.failed > 0 ? "⚠" : "✓";
+    document.title = `${prefix} Xong ${job.succeeded}/${job.total} · Buff Token Muse`;
   } else {
     $("job-subtitle").textContent = "Sẵn sàng nhận lệnh chạy mới.";
+    document.title = BASE_TITLE;
   }
 }
 
-function filterAccounts(accounts, query, filter) {
-  const q = query.trim().toLowerCase();
+export function filterAccounts(accounts, query, filter) {
+  const q = String(query || "").trim().toLowerCase();
   return accounts.filter((row) => {
     const activated = Boolean(row.activationStatus?.status?.hasCompletedActivation || row.vm?.id);
     const redeemed = Boolean(row.hasRedeemedInviteCode || row.redeemResult?.status === 200);
@@ -229,9 +383,16 @@ function filterAccounts(accounts, query, filter) {
   });
 }
 
-function buildAccountRow(row, mailUrl) {
+function buildAccountRow(row, index, mailUrl, freshEmail) {
   const tr = document.createElement("tr");
   const email = row.email || "";
+
+  if (freshEmail && email === freshEmail) {
+    tr.className = "is-fresh";
+  } else if (index < 12) {
+    tr.className = "is-row-enter";
+    tr.style.setProperty("--row-i", String(index));
+  }
 
   // 1. Tài khoản
   const tdEmail = document.createElement("td");
@@ -255,9 +416,13 @@ function buildAccountRow(row, mailUrl) {
   const act = row.activationStatus?.status;
   const isAdmitted = act?.waitlistStatus === "admitted" || act?.hasCompletedActivation;
   tdStatus.append(makeBadge(isAdmitted ? "is-ok" : "is-warn", isAdmitted ? "Đã kích hoạt" : "Chưa xong", true));
+  const vmWrap = el("div", "sub-meta-row");
   const vmText = el("span", "sub-meta mono", `VM ${row.vm?.id ? `${row.vm.id.slice(0, 14)}…` : "-"}`);
+  vmText.style.marginTop = "0";
   if (row.vm?.id) vmText.title = row.vm.id;
-  tdStatus.append(vmText);
+  vmWrap.append(vmText);
+  if (row.vm?.id) vmWrap.append(createCopyButton(row.vm.id, "VM ID", "Copy VM ID"));
+  tdStatus.append(vmWrap);
 
   // 4. Mã đã nhập
   const tdRedeem = document.createElement("td");
@@ -270,12 +435,28 @@ function buildAccountRow(row, mailUrl) {
     tdRedeem.append(makeBadge("", "Chưa nhập"));
   }
 
-  // 5. Mã mời riêng
+  // 5. Mã mời riêng (click directly on badge OR icon to copy)
   const tdOwn = document.createElement("td");
   if (row.ownInvite?.code) {
+    const used = Number(row.ownInvite.useCount) || 0;
+    const max = Number(row.ownInvite.maxUses) || 30;
+    const ratio = Math.min(100, Math.round((used / Math.max(1, max)) * 100));
+
     const wrap = el("div", "cell-primary");
-    wrap.append(makeBadge("is-ok mono", row.ownInvite.code), createCopyButton(row.ownInvite.code, "mã mời", "Copy mã mời riêng"));
-    tdOwn.append(wrap, el("span", "sub-meta", `${row.ownInvite.useCount ?? 0}/${row.ownInvite.maxUses ?? 30} lượt`));
+    const codeBadge = makeBadge("is-ok mono badge-copyable", row.ownInvite.code);
+    codeBadge.dataset.action = "copy";
+    codeBadge.dataset.copyValue = row.ownInvite.code;
+    codeBadge.dataset.copyLabel = "mã mời";
+    codeBadge.title = "Nhấn để copy mã mời riêng";
+    wrap.append(codeBadge, createCopyButton(row.ownInvite.code, "mã mời", "Copy mã mời riêng"));
+
+    const quota = el("div", "mini-quota");
+    const bar = el("span", "mini-quota-bar");
+    const fill = el("i");
+    fill.style.width = `${ratio}%`;
+    bar.append(fill);
+    quota.append(bar, el("span", "mono", `${used}/${max}`));
+    tdOwn.append(wrap, quota);
   } else {
     tdOwn.append(makeBadge("", "Chưa có"));
   }
@@ -318,32 +499,107 @@ function buildAccountRow(row, mailUrl) {
   return tr;
 }
 
-export function renderAccountsTable({ accounts, query, filter, mailUrl }) {
-  renderSummary(accounts);
+function buildPageSequence(current, total) {
+  if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
+  const pages = [1];
+  const start = Math.max(2, current - 1);
+  const end = Math.min(total - 1, current + 1);
+  if (start > 2) pages.push("…");
+  for (let p = start; p <= end; p++) pages.push(p);
+  if (end < total - 1) pages.push("…");
+  pages.push(total);
+  return pages;
+}
+
+function renderPagination(currentPage, totalPages, startIdx, endIdx, totalFiltered) {
+  const footer = $("table-footer");
+  const info = $("page-info-text");
+  const nav = $("pagination");
+  if (!footer || !info || !nav) return;
+
+  if (totalFiltered === 0) {
+    footer.hidden = true;
+    return;
+  }
+
+  footer.hidden = false;
+  info.textContent = `Hiển thị ${startIdx + 1}–${endIdx} / ${totalFiltered} tài khoản`;
+
+  const frag = document.createDocumentFragment();
+  const prevBtn = el("button", "page-btn", "‹");
+  prevBtn.type = "button";
+  prevBtn.dataset.page = String(Math.max(1, currentPage - 1));
+  prevBtn.disabled = currentPage <= 1;
+  prevBtn.setAttribute("aria-label", "Trang trước");
+  frag.append(prevBtn);
+
+  for (const item of buildPageSequence(currentPage, totalPages)) {
+    if (item === "…") {
+      frag.append(el("span", "page-ellipsis", "…"));
+    } else {
+      const btn = el("button", `page-btn${item === currentPage ? " is-active" : ""}`, String(item));
+      btn.type = "button";
+      btn.dataset.page = String(item);
+      if (item === currentPage) btn.setAttribute("aria-current", "page");
+      frag.append(btn);
+    }
+  }
+
+  const nextBtn = el("button", "page-btn", "›");
+  nextBtn.type = "button";
+  nextBtn.dataset.page = String(Math.min(totalPages, currentPage + 1));
+  nextBtn.disabled = currentPage >= totalPages;
+  nextBtn.setAttribute("aria-label", "Trang sau");
+  frag.append(nextBtn);
+
+  nav.replaceChildren(frag);
+}
+
+export function renderAccountsTable({ accounts, query, filter, mailUrl, freshEmail = "", page = 1, pageSize = 10 }) {
+  const accountsChanged = accounts !== lastAccountsRef;
+  const renderKey = `${query}|${filter}|${mailUrl}|${freshEmail}|${accounts.length}|${page}|${pageSize}`;
+  if (!accountsChanged && renderKey === lastTableKey) return { page, totalPages: 1 };
+  lastAccountsRef = accounts;
+  lastTableKey = renderKey;
+
+  if (accountsChanged) renderSummary(accounts);
   const rows = filterAccounts(accounts, query, filter);
+
+  const size = Math.max(1, Number(pageSize) || 10);
+  const totalPages = Math.max(1, Math.ceil(rows.length / size));
+  const safePage = Math.min(totalPages, Math.max(1, Number(page) || 1));
+  const startIdx = (safePage - 1) * size;
+  const endIdx = Math.min(rows.length, startIdx + size);
+  const pageRows = rows.slice(startIdx, endIdx);
 
   $("accounts-count-badge").textContent = rows.length === accounts.length
     ? `${accounts.length} tài khoản`
     : `${rows.length}/${accounts.length}`;
 
   const emptyEl = $("empty-accounts");
+  const resetBtn = $("reset-filter-btn");
   emptyEl.hidden = rows.length > 0;
   if (!rows.length) {
-    $("empty-title").textContent = accounts.length ? "Không tìm thấy tài khoản phù hợp" : "Chưa có tài khoản nào";
-    $("empty-desc").textContent = accounts.length
+    const hasFilter = accounts.length > 0;
+    $("empty-title").textContent = hasFilter ? "Không tìm thấy tài khoản phù hợp" : "Chưa có tài khoản nào";
+    $("empty-desc").textContent = hasFilter
       ? "Thử đổi từ khóa tìm kiếm hoặc chuyển tab lọc trạng thái."
       : 'Nhấn "Bắt đầu chạy" để tạo và kích hoạt tài khoản đầu tiên.';
+    if (resetBtn) resetBtn.hidden = !hasFilter;
   }
 
   const frag = document.createDocumentFragment();
-  for (const row of rows) frag.append(buildAccountRow(row, mailUrl));
+  pageRows.forEach((row, i) => frag.append(buildAccountRow(row, i, mailUrl, freshEmail)));
   $("accounts-tbody").replaceChildren(frag);
+  renderPagination(safePage, totalPages, startIdx, endIdx, rows.length);
+  return { page: safePage, totalPages };
 }
 
 export function openRedeemDialog(row, defaultCode, proxy) {
   $("redeem-target-email").textContent = row.email;
   $("redeem-code-input").value = defaultCode || "65ORSA";
-  $("redeem-proxy-note").textContent = proxy ? `Gửi qua proxy: ${proxy}` : "Gửi trực tiếp không qua proxy";
+  const safeProxy = maskProxyDisplay(proxy);
+  $("redeem-proxy-note").textContent = safeProxy ? `Gửi qua proxy: ${safeProxy}` : "Gửi trực tiếp không qua proxy";
   $("redeem-error").hidden = true;
   $("redeem-dialog").showModal();
   $("redeem-code-input").focus();
