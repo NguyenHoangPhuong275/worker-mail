@@ -62,20 +62,14 @@ export function extractAccessStatus(html) {
   }
 }
 
-const OTP_SOURCE_LABELS = Object.freeze({
-  "worker-mail:verification": "tự động",
-  "worker-mail:otp": "Worker Mail",
-  "html-fallback": "trích HTML",
-});
-
 const REDEEM_REASON_LABELS = Object.freeze({
-  already_redeemed: "tài khoản đã nhập mã trước đó",
-  invalid_code: "mã mời không tồn tại",
-  expired: "mã mời đã hết hạn",
-  max_uses_reached: "mã mời đã hết lượt",
+  already_redeemed: "tài khoản này đã áp dụng mã trước đó",
+  invalid_code: "mã giới thiệu không hợp lệ",
+  expired: "mã giới thiệu đã hết hạn",
+  max_uses_reached: "mã giới thiệu đã hết lượt sử dụng",
 });
 
-/** Formats a failed Muse HTTP response into a concise, human-readable Vietnamese error message. */
+/** Formats a failed Muse HTTP response into a concise, business-friendly Vietnamese message. */
 export function formatMuseHttpError(stepName, res) {
   const status = res?.status ?? 0;
   const body = res?.json && typeof res.json === "object" ? res.json : null;
@@ -84,21 +78,26 @@ export function formatMuseHttpError(stepName, res) {
   const detail = String(body?.detail || body?.message || body?.error || "").trim();
 
   if (type === "registrationBlocked") {
-    return `Muse chặn đăng ký (HTTP ${status}) — nên đổi IP proxy`;
+    return "Hệ thống tạm từ chối tạo tài khoản mới, cần đổi IP mạng";
   }
   if (type === "checkpointRequired") {
-    return `Tài khoản dính Checkpoint bảo mật của Meta (HTTP ${status}) — nên đổi IP proxy`;
+    return "Tài khoản yêu cầu xác minh bảo mật, cần đổi IP mạng";
   }
   if (type === "rateLimited" || status === 429) {
-    return `Bị giới hạn tốc độ gửi yêu cầu (HTTP ${status}) — thử chậm lại hoặc đổi IP`;
+    return "Tần suất thao tác quá nhanh, hãy chạy chậm lại hoặc đổi IP";
+  }
+  if (status === 401 || status === 403) {
+    return `${stepName} bị từ chối truy cập, cần kiểm tra lại phiên hoặc đổi IP mạng`;
+  }
+  if (status >= 500) {
+    return `${stepName} tạm thời gián đoạn từ phía hệ thống Muse`;
   }
   if (body && (title || detail || type)) {
     const cleanDetail = detail && !/[^\x00-\x7F\u00C0-\u1EF9]/.test(detail) ? detail : "";
     const reason = [title || type, cleanDetail && cleanDetail !== title ? cleanDetail : ""].filter(Boolean).join(" · ");
-    return `${stepName} thất bại (HTTP ${status}): ${reason}`;
+    return `${stepName} chưa hoàn thành (${reason})`;
   }
-  const snippet = String(res?.text || "").replace(/\s+/g, " ").trim().slice(0, 120);
-  return `${stepName} thất bại (HTTP ${status})${snippet ? `: ${snippet}` : ""}`;
+  return `${stepName} chưa hoàn thành${status ? ` (mã phản hồi ${status})` : ""}`;
 }
 
 /** Creates a structured Error with HTTP status and Muse error type metadata for upstream diagnostics. */
@@ -147,15 +146,14 @@ export async function requestAndConfirmOtp(httpClient, mailClient, { email, regi
     signal,
   });
   if (sendOtp.status !== 201 && sendOtp.status !== 200) {
-    throw createMuseHttpError("Gửi mã OTP", sendOtp);
+    throw createMuseHttpError("Gửi mã xác nhận", sendOtp);
   }
-  log("[OTP] Đã gửi mã về hộp thư, đang chờ Worker Mail…", { tag: "OTP", level: "info" });
+  log("Đã gửi mã xác nhận về hộp thư, đang chờ thư đến…", { tag: "OTP", level: "info" });
   step("send_otp", "done");
 
   step("wait_otp", "running");
   const mailResult = await mailClient.waitForOtp(email, { timeoutMs: otpTimeoutMs, signal, sleepImpl });
-  const sourceLabel = OTP_SOURCE_LABELS[mailResult.source] || mailResult.source;
-  log(`[OTP] Nhận mã ${mailResult.otp} · nguồn ${sourceLabel}`, { tag: "OTP", level: "step" });
+  log(`Đã nhận mã xác nhận ${mailResult.otp}`, { tag: "OTP", level: "step" });
   step("wait_otp", "done", mailResult.otp);
 
   step("register", "running");
@@ -170,7 +168,7 @@ export async function requestAndConfirmOtp(httpClient, mailClient, { email, regi
     signal,
   });
   if (confirmOtp.status !== 200) {
-    throw createMuseHttpError("Xác nhận OTP", confirmOtp);
+    throw createMuseHttpError("Xác thực mã xác nhận", confirmOtp);
   }
   return {
     otp: mailResult.otp,
@@ -197,7 +195,12 @@ export async function completeRegistration(httpClient, { authHeaders, tosVersion
     throw createMuseHttpError("Hoàn tất đăng ký", regComplete);
   }
   const frlAccountId = regComplete.json?.auth_meta_session?.frl_account_id ?? null;
-  log(`[REG] Đăng ký thành công · ${profile.first} ${profile.last} · FRL ${frlAccountId}`, { tag: "REG", level: "step" });
+  log(
+    frlAccountId
+      ? `Tạo hồ sơ ${profile.first} ${profile.last} thành công · Mã tài khoản ${frlAccountId}`
+      : `Tạo hồ sơ ${profile.first} ${profile.last} thành công`,
+    { tag: "REG", level: "step" },
+  );
   await httpClient.request("POST", `${MUSE_ORIGIN}/api/auth/save-account`, {
     referer: `${MUSE_ORIGIN}/access/disclosure`,
     signal,
@@ -226,20 +229,20 @@ export async function acceptDisclosureTos(httpClient, { signal, log }) {
       signal,
     });
     if (extractAccessStatus(accessPage.text)?.status?.isGeoGated) {
-      throw new Error("Proxy/IP hiện tại bị Muse geo-gate (isGeoGated: true). Hãy đổi IP residential thuộc khu vực hỗ trợ.");
+      throw new Error("Khu vực mạng hiện tại chưa được Muse hỗ trợ (geo-gate), hãy đổi sang IP dân cư tại khu vực hợp lệ.");
     }
   }
   if (acceptTos.status !== 200 || !acceptTos.json?.success) {
     throw createMuseHttpError("Xác nhận điều khoản", acceptTos);
   }
-  log("[TOS] Đã xác nhận điều khoản dịch vụ", { tag: "TOS", level: "info" });
+  log("Đã đồng ý điều khoản sử dụng", { tag: "TOS", level: "info" });
 }
 
 /** Provisions Muse VM via setup view, fetches session, and wakes/mints VM token over the active session. */
 export async function provisionAndWakeVm(httpClient, { signal, log }) {
   await httpClient.request("POST", `${MUSE_ORIGIN}/api/hatch/stateful-sharing`, { referer: `${MUSE_ORIGIN}/`, signal });
   const setupPage = await httpClient.request("GET", SETUP_REFERER, { ...HTML_NAV_OPTS, referer: `${MUSE_ORIGIN}/access/disclosure`, signal });
-  if (setupPage.status !== 200) throw createMuseHttpError("Tải trang khởi tạo VM", setupPage);
+  if (setupPage.status !== 200) throw createMuseHttpError("Khởi tạo không gian làm việc", setupPage);
 
   const session = await httpClient.request("GET", `${MUSE_ORIGIN}/api/session?vm_state=live`, {
     referer: SETUP_REFERER,
@@ -274,10 +277,10 @@ export async function provisionAndWakeVm(httpClient, { signal, log }) {
     hatchTokenStatus = token.status;
   }
 
-  const shortVm = vmId ? `${vmId.slice(0, 12)}…` : "";
-  const wakeLabel = vmWakeStatus === 200 ? "máy ảo sẵn sàng" : vmWakeStatus ? `wake HTTP ${vmWakeStatus}` : "chưa đánh thức";
+  const shortVm = vmId ? `${vmId.slice(0, 8)}…` : "";
+  const statusLabel = vmWakeStatus === 200 ? "Sẵn sàng sử dụng" : "Đang chờ khởi động";
   log(
-    vmId ? `[VM] Đã cấp phát VM ${shortVm} · ${wakeLabel}` : "[VM] Chưa nhận được VM ID từ phiên",
+    vmId ? `Đã kích hoạt không gian làm việc ${shortVm} · ${statusLabel}` : "Chưa nhận được không gian làm việc từ hệ thống",
     { tag: "VM", level: vmId ? "step" : "warn" },
   );
   return { id: vmId, endpointUrl, sessionStatus: session.json?.status ?? null, wakeStatus: vmWakeStatus, tokenStatus: hatchTokenStatus };
@@ -324,8 +327,8 @@ export async function processInvites(httpClient, { inviteCode, activateOwnInvite
     const reasonText = REDEEM_REASON_LABELS[rawReason] || rawReason;
     log(
       redeemOk
-        ? `[BUFF] Nhập mã ${inviteCode} thành công`
-        : `[BUFF] Nhập mã ${inviteCode} thất bại (HTTP ${redeemResult.status}${reasonText ? ` · ${reasonText}` : ""})`,
+        ? `Áp dụng mã giới thiệu ${inviteCode} thành công`
+        : `Chưa áp dụng được mã giới thiệu ${inviteCode}${reasonText ? ` (${reasonText})` : ""}`,
       { tag: "BUFF", level: redeemOk ? "success" : "warn" },
     );
     step("redeem", redeemOk ? "done" : "warn", String(redeemResult.status));
@@ -339,10 +342,13 @@ export async function processInvites(httpClient, { inviteCode, activateOwnInvite
     const activated = await activateOwnInviteCode({ httpClient, signal });
     ownInvite = activated.ownInvite;
     if (ownInvite) {
-      log(`[CODE] Kích hoạt mã mời riêng ${ownInvite.code} (${ownInvite.useCount ?? 0}/${ownInvite.maxUses ?? 30} lượt)`, { tag: "CODE", level: "success" });
+      const used = Number(ownInvite.useCount) || 0;
+      const max = Number(ownInvite.maxUses) || 30;
+      const quotaText = used === 0 ? `Còn ${max}/${max} lượt` : `Đã dùng ${used}/${max} lượt`;
+      log(`Đã mở mã giới thiệu riêng ${ownInvite.code} · ${quotaText}`, { tag: "CODE", level: "success" });
       step("own_invite", "done", ownInvite.code);
     } else {
-      log(`[CODE] Chưa tạo được mã mời riêng (HTTP ${activated.status})`, { tag: "CODE", level: "warn" });
+      log("Chưa tạo được mã giới thiệu riêng cho tài khoản này", { tag: "CODE", level: "warn" });
       step("own_invite", "warn", String(activated.status));
     }
   } else {
@@ -391,12 +397,12 @@ export async function runMuseAccount({
   try {
     step("mail", "running");
     const email = await mailClient.pickAddress();
-    log(`[MAIL] Đã tạo email ${email}`, { tag: "MAIL", level: "info" });
+    log(`Cấp hộp thư mới ${email}`, { tag: "MAIL", level: "info" });
     step("mail", "done", email);
 
     step("auth_start", "running");
     const { authHeaders } = await startAuthFlow(httpClient, signal);
-    log("[AUTH] Khởi tạo phiên đăng nhập thành công", { tag: "AUTH", level: "info" });
+    log("Đã kết nối hệ thống Muse, sẵn sàng đăng ký", { tag: "AUTH", level: "info" });
     step("auth_start", "done");
 
     const { otp, otpSource, tosVersion } = await requestAndConfirmOtp(httpClient, mailClient, {

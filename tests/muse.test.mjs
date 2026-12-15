@@ -147,22 +147,22 @@ test("extractAccessStatus parses Next.js Flight payload in either field order", 
   });
 });
 
-test("formatMuseHttpError produces concise Vietnamese errors without raw JSON dumps", () => {
+test("formatMuseHttpError produces concise business Vietnamese errors without raw JSON or HTTP jargon", () => {
   const blocked = formatMuseHttpError("Hoàn tất đăng ký", {
     status: 403,
     json: { type: "registrationBlocked", title: "Registration Blocked", detail: "エラーが発生しました" },
     text: '{"type":"registrationBlocked"}',
   });
-  assert.match(blocked, /Muse chặn đăng ký \(HTTP 403\)/);
-  assert.doesNotMatch(blocked, /\{|"/);
+  assert.match(blocked, /từ chối tạo tài khoản mới/i);
+  assert.doesNotMatch(blocked, /\{|"|HTTP/i);
 
   const checkpoint = formatMuseHttpError("Xác nhận điều khoản", {
     status: 403,
     json: { type: "checkpointRequired", title: "Checkpoint required", detail: "This account must complete a security checkpoint on the web." },
     text: '{"type":"checkpointRequired"}',
   });
-  assert.match(checkpoint, /Checkpoint bảo mật.*HTTP 403/);
-  assert.doesNotMatch(checkpoint, /\{|"/);
+  assert.match(checkpoint, /xác minh bảo mật/i);
+  assert.doesNotMatch(checkpoint, /\{|"|HTTP|Checkpoint/i);
 
   const structured = createMuseHttpError("Xác nhận điều khoản", {
     status: 403,
@@ -693,7 +693,7 @@ test("createMuseApp enriches Meta 403 block errors with live proxy IP and datace
     const failLog = app.getJob().logs.find((entry) => entry.tag === "FAIL");
     assert.ok(failLog, "Expected FAIL log entry");
     assert.match(failLog.text, /IP 37\.19\.205\.204/);
-    assert.match(failLog.text, /Datacamp Limited · DC/);
+    assert.match(failLog.text, /Datacamp Limited · trung tâm dữ liệu/);
     assert.match(failLog.text, /IP dân cư sạch/);
   } finally {
     app.close();

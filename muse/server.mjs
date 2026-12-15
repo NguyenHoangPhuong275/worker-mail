@@ -24,9 +24,24 @@ const MIME_TYPES = Object.freeze({
   ".json": "application/json; charset=utf-8",
 });
 
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
 function sendJson(res, status, payload) {
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
   res.end(JSON.stringify(payload));
+}
+
+function resolveRequestProxy(raw, fallback) {
+  try {
+    return validateProxyUrl(raw !== undefined ? raw : fallback);
+  } catch (err) {
+    throw new HttpError(400, err.message);
+  }
 }
 
 async function readJsonBody(req, limit = 65536) {
@@ -72,23 +87,36 @@ function normalizeRunParams(params, defaultProxy) {
   };
 }
 
+const REGION_LABELS = Object.freeze({
+  JP: "Nhật Bản",
+  US: "Mỹ",
+  GB: "Anh",
+  SG: "Singapore",
+  KR: "Hàn Quốc",
+  VN: "Việt Nam",
+});
+
+function formatProxyHost(proxy) {
+  const masked = maskProxyUrl(proxy);
+  return masked ? masked.replace(/^https?:\/\//i, "") : "";
+}
+
 function humanizeRunError(error) {
-  const msg = String(error?.message || error || "Lỗi không xác định").trim();
+  const msg = String(error?.message || error || "Đã xảy ra sự cố không xác định").trim();
   if (/Proxy CONNECT failed \((\d+)\)/i.test(msg)) {
-    const code = msg.match(/\((\d+)\)/)?.[1] || "502";
-    return `Proxy lỗi kết nối (HTTP ${code}) — kiểm tra lại proxy đầu ra`;
+    return "Không thể kết nối qua mạng proxy, vui lòng kiểm tra lại proxy đầu ra";
   }
   if (/Proxy CONNECT timeout|Request timeout/i.test(msg)) {
-    return "Quá thời gian phản hồi mạng (timeout)";
+    return "Quá thời gian chờ phản hồi từ máy chủ";
   }
   if (/Proxy CONNECT aborted|Request aborted|OTP wait aborted/i.test(msg)) {
-    return "Đã dừng theo yêu cầu người dùng";
+    return "Đã dừng xử lý theo yêu cầu";
   }
   if (/Timed out waiting for OTP email/i.test(msg)) {
-    return "Quá thời gian chờ mã OTP từ Worker Mail (60s)";
+    return "Quá 60 giây chưa nhận được thư chứa mã xác nhận";
   }
   if (/ECONNRESET|EPIPE|ECONNABORTED/i.test(msg)) {
-    return "Kết nối proxy bị ngắt giữa chừng";
+    return "Đường truyền mạng bị gián đoạn giữa chừng";
   }
   return msg;
 }
@@ -114,18 +142,27 @@ function parseLogEntry(rawText, level = "info", meta = {}) {
   };
 }
 
-/** Formats IP diagnostic context when Meta blocks registration or triggers a security checkpoint. */
 function formatBlockedError(error, ipInfo, ipStats) {
-  const base = humanizeRunError(error).replace(/\s*—\s*nên đổi IP proxy$/i, "");
+  const base = humanizeRunError(error).replace(/,\s*(?:nên|cần|hãy)\s+đổi IP.*$/i, "");
   if (!ipInfo?.query) return humanizeRunError(error);
   const parts = [];
   if (ipInfo.isp) parts.push(ipInfo.isp);
-  if (ipInfo.hosting) parts.push("DC");
-  if (ipInfo.proxy) parts.push("Proxy/VPN");
-  if (ipStats?.ok > 0) parts.push(`đã chạy ${ipStats.ok} TK`);
+  if (ipInfo.hosting) parts.push("trung tâm dữ liệu");
+  if (ipInfo.proxy) parts.push("mạng Proxy/VPN");
+  if (ipStats?.ok > 0) parts.push(`đã tạo ${ipStats.ok} tài khoản`);
   const detail = parts.length ? ` (${parts.join(" · ")})` : "";
-  const advice = (ipInfo.hosting || ipInfo.proxy) ? "cần đổi sang IP dân cư sạch" : "cần đổi IP proxy";
-  return `${base} · IP ${ipInfo.query}${detail} — ${advice}`;
+  const advice = (ipInfo.hosting || ipInfo.proxy) ? "hãy đổi sang IP dân cư sạch" : "hãy đổi IP mạng";
+  return `${base} trên IP ${ipInfo.query}${detail}, ${advice}`;
+}
+
+function formatBatchSummary(job, durationSec) {
+  if (job.failed === 0) {
+    return `Hoàn tất đợt chạy: ${job.succeeded}/${job.total} tài khoản thành công trong ${durationSec} giây`;
+  }
+  if (job.succeeded > 0) {
+    return `Kết thúc đợt chạy: ${job.succeeded}/${job.total} thành công · ${job.failed} không đạt (${durationSec} giây)`;
+  }
+  return `Kết thúc đợt chạy: chưa tạo được tài khoản nào · ${job.failed} lỗi (${durationSec} giây)`;
 }
 
 /** Manages batch execution, cancellation via AbortController, and SSE event broadcasting. */
@@ -181,6 +218,63 @@ function createJobRunner({
     });
   }
 
+  async function executeAccountTask(index, cfg) {
+    const worker = cfg.concurrency > 1 ? index : null;
+    activeJob.currentIndex = Math.max(activeJob.currentIndex, index);
+    if (cfg.concurrency === 1) {
+      activeJob.currentEmail = null;
+      resetSteps();
+      if (cfg.count > 1) pushLog(`Tài khoản ${index}/${cfg.count}`, "divider", { tag: "DIV" });
+    }
+    emit("job_progress", activeJob);
+
+    try {
+      const record = await runManagedAccount({
+        index,
+        proxy: cfg.proxy,
+        cookiesDir,
+        saveCookies: cfg.saveCookies,
+        mailClient,
+        createHttpClient,
+        runAccountFn,
+        inviteCode: cfg.inviteCode,
+        activateOwnInvite: cfg.activateOwnInvite,
+        region: cfg.region,
+        signal: controller.signal,
+        log: (msg, meta) => pushLog(msg, meta?.level || "info", { tag: meta?.tag, worker }),
+        onProgress: cfg.concurrency > 1 ? undefined : updateStepProgress,
+      });
+      accountStore.append(record);
+      activeJob.succeeded += 1;
+      if (cfg.proxy) trackIp(getProxyInfo?.()?.query, "ok");
+      const doneParts = [
+        `Hoàn tất tài khoản ${record.email}`,
+        record.ownInvite?.code ? `Mã giới thiệu ${record.ownInvite.code}` : "",
+      ].filter(Boolean);
+      pushLog(doneParts.join(" · "), "success", { tag: "DONE", worker });
+      emit("account_done", { record, job: activeJob, accounts: accountStore.list() });
+    } catch (error) {
+      activeJob.failed += 1;
+      let readableErr = humanizeRunError(error);
+      const isIpBlock = error?.museErrorType === "registrationBlocked" || error?.museErrorType === "checkpointRequired";
+      if (isIpBlock && cfg.proxy && typeof refreshProxyInfo === "function" && !controller?.signal?.aborted) {
+        const ipInfo = await refreshProxyInfo(cfg.proxy, { signal: controller?.signal, timeoutMs: 6000 }).catch(() => null);
+        const stats = trackIp(ipInfo?.query, "fail");
+        readableErr = formatBlockedError(error, ipInfo, stats);
+      }
+      if (cfg.concurrency === 1) {
+        const runningStep = activeJob.steps.find((s) => s.state === "running");
+        if (runningStep) {
+          runningStep.state = "error";
+          runningStep.detail = readableErr;
+        }
+      }
+      const prefix = cfg.count > 1 ? `Tài khoản #${index} · ` : "";
+      pushLog(`${prefix}${readableErr}`, "error", { tag: "FAIL", worker });
+      emit("account_fail", { error: readableErr, job: activeJob });
+    }
+  }
+
   async function start(params) {
     if (activeJob.running) return false;
     const cfg = normalizeRunParams(params, defaultProxy);
@@ -196,81 +290,27 @@ function createJobRunner({
       startedAt: new Date(startedMs).toISOString(),
     };
     emit("job_started", activeJob);
-    const proxyDisplay = cfg.proxy ? maskProxyUrl(cfg.proxy) : "trực tiếp";
-    pushLog(
-      `Khởi chạy ${cfg.count} tài khoản · ${cfg.concurrency} luồng · proxy ${proxyDisplay} · vùng ${cfg.region} · mã buff ${cfg.inviteCode || "không"}`,
-      "info",
-      { tag: "SYS" },
-    );
+
+    const proxyHost = formatProxyHost(cfg.proxy);
+    const regionLabel = REGION_LABELS[cfg.region] || cfg.region;
+    const startParts = [
+      `Bắt đầu tạo ${cfg.count} tài khoản (${cfg.concurrency} luồng)`,
+      `Khu vực ${regionLabel}`,
+      cfg.inviteCode ? `Mã giới thiệu ${cfg.inviteCode}` : "",
+      proxyHost ? `Mạng ${proxyHost}` : "Kết nối trực tiếp",
+    ].filter(Boolean);
+    pushLog(startParts.join(" · "), "info", { tag: "SYS" });
+
     if (cfg.proxy && typeof refreshProxyInfo === "function") {
       refreshProxyInfo(cfg.proxy, { signal: controller.signal, timeoutMs: 6000 }).catch(() => {});
     }
 
-    const runWork = runConcurrentBatch({
+    runConcurrentBatch({
       count: cfg.count,
       concurrency: cfg.concurrency,
       signal: controller.signal,
-      runOne: async (index) => {
-        activeJob.currentIndex = Math.max(activeJob.currentIndex, index);
-        if (cfg.concurrency === 1) {
-          activeJob.currentEmail = null;
-          resetSteps();
-          if (cfg.count > 1) {
-            pushLog(`Tài khoản ${index}/${cfg.count}`, "divider", { tag: "DIV" });
-          }
-        }
-        emit("job_progress", activeJob);
-
-        try {
-          const record = await runManagedAccount({
-            index,
-            proxy: cfg.proxy,
-            cookiesDir,
-            saveCookies: cfg.saveCookies,
-            mailClient,
-            createHttpClient,
-            runAccountFn,
-            inviteCode: cfg.inviteCode,
-            activateOwnInvite: cfg.activateOwnInvite,
-            region: cfg.region,
-            signal: controller.signal,
-            log: (msg, meta) => pushLog(msg, meta?.level || "info", { tag: meta?.tag, worker: cfg.concurrency > 1 ? index : null }),
-            onProgress: cfg.concurrency > 1 ? undefined : updateStepProgress,
-          });
-          accountStore.append(record);
-          activeJob.succeeded += 1;
-          if (cfg.proxy) trackIp(getProxyInfo?.()?.query, "ok");
-          const shortVm = record.vm?.id ? `${record.vm.id.slice(0, 8)}…` : "-";
-          pushLog(
-            `Hoàn tất ${record.email} · VM ${shortVm} · mã riêng ${record.ownInvite?.code || "-"}`,
-            "success",
-            { tag: "DONE", worker: cfg.concurrency > 1 ? index : null },
-          );
-          emit("account_done", { record, job: activeJob, accounts: accountStore.list() });
-        } catch (error) {
-          activeJob.failed += 1;
-          let readableErr = humanizeRunError(error);
-          const isIpBlock = error?.museErrorType === "registrationBlocked" || error?.museErrorType === "checkpointRequired";
-          if (isIpBlock && cfg.proxy && typeof refreshProxyInfo === "function" && !controller?.signal?.aborted) {
-            const ipInfo = await refreshProxyInfo(cfg.proxy, { signal: controller?.signal, timeoutMs: 6000 }).catch(() => null);
-            const stats = trackIp(ipInfo?.query, "fail");
-            readableErr = formatBlockedError(error, ipInfo, stats);
-          }
-          if (cfg.concurrency === 1) {
-            const runningStep = activeJob.steps.find((s) => s.state === "running");
-            if (runningStep) {
-              runningStep.state = "error";
-              runningStep.detail = readableErr;
-            }
-          }
-          const prefix = cfg.count > 1 ? `Tài khoản #${index} · ` : "";
-          pushLog(`${prefix}${readableErr}`, "error", { tag: "FAIL", worker: cfg.concurrency > 1 ? index : null });
-          emit("account_fail", { error: readableErr, job: activeJob });
-        }
-      },
-    });
-
-    runWork
+      runOne: (index) => executeAccountTask(index, cfg),
+    })
       .catch((err) => pushLog(`Lỗi tiến trình: ${err.message}`, "error", { tag: "FAIL" }))
       .finally(() => {
         activeJob.running = false;
@@ -278,7 +318,7 @@ function createJobRunner({
         controller = null;
         const durationSec = ((Date.now() - startedMs) / 1000).toFixed(1);
         const endLevel = activeJob.failed === 0 ? "success" : activeJob.succeeded > 0 ? "warn" : "error";
-        pushLog(`Kết thúc phiên: ${activeJob.succeeded}/${activeJob.total} thành công · ${activeJob.failed} lỗi (${durationSec}s)`, endLevel, { tag: "SYS" });
+        pushLog(formatBatchSummary(activeJob, durationSec), endLevel, { tag: "SYS" });
         emit("job_done", { job: activeJob, accounts: accountStore.list() });
       });
 
@@ -289,7 +329,7 @@ function createJobRunner({
     if (!activeJob.running) return false;
     activeJob.stopRequested = true;
     controller?.abort();
-    pushLog("Đã gửi lệnh dừng các luồng đang chạy.", "warn", { tag: "STOP" });
+    pushLog("Đang dừng các phiên xử lý theo yêu cầu", "warn", { tag: "STOP" });
     return true;
   }
 
@@ -462,12 +502,7 @@ export function createMuseApp({
 
     "POST /api/muse/check-proxy": async (req, res) => {
       const body = await readJsonBody(req).catch(() => ({}));
-      let proxy;
-      try {
-        proxy = validateProxyUrl(body.proxy !== undefined ? body.proxy : defaultProxy);
-      } catch (err) {
-        return sendJson(res, 400, { ok: false, error: err.message });
-      }
+      const proxy = resolveRequestProxy(body.proxy, defaultProxy);
       const maskedProxy = maskProxyUrl(proxy);
       const info = await refreshProxyInfo(proxy, { timeoutMs: 10_000 });
       return sendJson(res, 200, { ok: Boolean(info), proxy: maskedProxy, info });
@@ -507,12 +542,7 @@ export function createMuseApp({
       const body = await readJsonBody(req).catch(() => null);
       const inviteCode = String(body?.inviteCode || "").trim();
       if (!body?.email || !inviteCode) return sendJson(res, 400, { ok: false, error: "Thiếu email hoặc inviteCode." });
-      let proxy;
-      try {
-        proxy = validateProxyUrl(body?.proxy !== undefined ? body.proxy : defaultProxy);
-      } catch (err) {
-        return sendJson(res, 400, { ok: false, error: err.message });
-      }
+      const proxy = resolveRequestProxy(body?.proxy, defaultProxy);
 
       return withSavedAccount(body.email, proxy, res, async (account, httpClient) => {
         const result = await redeemFn({ httpClient, inviteCode });
@@ -530,12 +560,7 @@ export function createMuseApp({
     "POST /api/muse/accounts/activate-invite": async (req, res) => {
       const body = await readJsonBody(req).catch(() => null);
       if (!body?.email) return sendJson(res, 400, { ok: false, error: "Thiếu email." });
-      let proxy;
-      try {
-        proxy = validateProxyUrl(body?.proxy !== undefined ? body.proxy : defaultProxy);
-      } catch (err) {
-        return sendJson(res, 400, { ok: false, error: err.message });
-      }
+      const proxy = resolveRequestProxy(body?.proxy, defaultProxy);
 
       return withSavedAccount(body.email, proxy, res, async (account, httpClient) => {
         const result = await activateOwnInviteFn({ httpClient });
@@ -554,8 +579,13 @@ export function createMuseApp({
     }
 
     const handler = routes[`${req.method} ${url.pathname}`];
-    if (handler) return handler(req, res, url);
-    return sendJson(res, 404, { ok: false, error: "Not Found" });
+    if (!handler) return sendJson(res, 404, { ok: false, error: "Not Found" });
+    try {
+      return await handler(req, res, url);
+    } catch (err) {
+      if (err instanceof HttpError) return sendJson(res, err.status, { ok: false, error: err.message });
+      throw err;
+    }
   }
 
   return {

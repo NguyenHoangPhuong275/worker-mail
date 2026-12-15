@@ -1,5 +1,5 @@
 import { $, apiJson, copyText, initTheme, toast } from "./dom.js";
-import { createPillGlider, initAmbientCanvas, initButtonRipples, initSpotlightCards } from "./effects.js";
+import { createPillGlider } from "./effects.js";
 import {
   MAX_LOG_LINES,
   createLogConsole,
@@ -32,7 +32,6 @@ const state = {
 };
 
 const consoleView = createLogConsole($("log-box"), $("log-count"), $("scroll-tail-btn"));
-const ambientFx = initAmbientCanvas($("fx-canvas"));
 const regionGlider = createPillGlider($("region-segmented"), ".seg-btn");
 const filterGlider = createPillGlider($("filter-tabs"), ".filter-tab");
 
@@ -110,6 +109,7 @@ function restorePrefs() {
   if (typeof prefs.activateOwnInvite === "boolean") $("input-own-invite").checked = prefs.activateOwnInvite;
   if (typeof prefs.saveCookies === "boolean") $("input-save-cookies").checked = prefs.saveCookies;
   if (typeof prefs.consoleWrap === "boolean") setConsoleWrap(prefs.consoleWrap, false);
+  else setConsoleWrap(true, false);
   if ([10, 20, 50].includes(prefs.pageSize)) {
     state.pageSize = prefs.pageSize;
     if ($("page-size-select")) $("page-size-select").value = String(prefs.pageSize);
@@ -320,8 +320,6 @@ function connectEvents() {
   onSse(source, "account_done", (data) => {
     updateJob(data.job, { syncLogs: false });
     setAccounts(data.accounts, data.record?.email || "");
-    const rect = $("pipeline-panel")?.getBoundingClientRect();
-    if (rect) ambientFx.burst(rect.left + rect.width * 0.55, rect.top + 42);
     toast(`Hoàn tất ${data.record?.email || "tài khoản mới"}`, "ok");
   });
   onSse(source, "account_fail", (data) => updateJob(data.job, { syncLogs: false }));
@@ -336,7 +334,16 @@ function connectEvents() {
   });
 }
 
-function bindEvents() {
+function clearSearch({ focus = false } = {}) {
+  clearTimeout(searchTimer);
+  $("search-input").value = "";
+  state.page = 1;
+  syncSearchControls();
+  renderAccounts();
+  if (focus) $("search-input").focus();
+}
+
+function bindFormControls() {
   $("run-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const startBtn = $("start-btn");
@@ -365,9 +372,7 @@ function bindEvents() {
     }
   });
 
-  $("stop-btn").addEventListener("click", async () => {
-    await apiJson("/api/muse/stop", { method: "POST" });
-  });
+  $("stop-btn").addEventListener("click", () => apiJson("/api/muse/stop", { method: "POST" }));
 
   document.querySelectorAll(".preset-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -395,12 +400,28 @@ function bindEvents() {
     savePrefs();
     renderProxy(null, proxy);
   });
-
   $("region-segmented").addEventListener("click", (event) => {
     const btn = event.target.closest(".seg-btn");
     if (btn) setRegion(btn.dataset.region, true);
   });
+  $("check-proxy-btn").addEventListener("click", checkProxy);
+}
 
+function bindLogControls() {
+  $("copy-logs-btn").addEventListener("click", () => {
+    const text = consoleView.getVisibleText();
+    if (!text) return toast("Chưa có nhật ký để sao chép.");
+    copyText(text, "nhật ký vận hành");
+  });
+  $("toggle-wrap-btn").addEventListener("click", () => {
+    setConsoleWrap(!$("log-box").classList.contains("is-wrapped"), true);
+  });
+  $("clear-logs-btn").addEventListener("click", () => {
+    consoleView.clear(state.job?.logs?.length || 0);
+  });
+}
+
+function bindTableControls() {
   $("filter-tabs").addEventListener("click", (event) => {
     const tab = event.target.closest(".filter-tab");
     if (tab) setFilter(tab.dataset.filter);
@@ -413,21 +434,6 @@ function bindEvents() {
     copyText(codes.join("\n"), `${codes.length} mã mời riêng`);
   });
 
-  $("copy-logs-btn").addEventListener("click", () => {
-    const text = consoleView.getVisibleText();
-    if (!text) return toast("Console chưa có nhật ký để sao chép.");
-    copyText(text, "console log");
-  });
-
-  $("toggle-wrap-btn").addEventListener("click", () => {
-    setConsoleWrap(!$("log-box").classList.contains("is-wrapped"), true);
-  });
-
-  $("clear-logs-btn").addEventListener("click", () => {
-    consoleView.clear(state.job?.logs?.length || 0);
-  });
-
-  // Single delegated click listener for all account rows (buttons + copyable badges)
   $("accounts-tbody").addEventListener("click", (event) => {
     const target = event.target.closest("[data-action]");
     if (!target) return;
@@ -450,6 +456,40 @@ function bindEvents() {
     }
   });
 
+  $("search-input").addEventListener("input", () => {
+    syncSearchControls();
+    state.page = 1;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(renderAccounts, 80);
+  });
+  $("search-input").addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && $("search-input").value) clearSearch();
+  });
+  $("search-clear-btn").addEventListener("click", () => clearSearch({ focus: true }));
+  $("reset-filter-btn").addEventListener("click", () => {
+    clearSearch();
+    setFilter("all");
+  });
+
+  $("page-size-select")?.addEventListener("change", () => {
+    state.pageSize = Number($("page-size-select").value) || 10;
+    state.page = 1;
+    savePrefs();
+    renderAccounts();
+  });
+
+  $("pagination")?.addEventListener("click", (event) => {
+    const btn = event.target.closest("button[data-page]");
+    if (!btn || btn.disabled) return;
+    const nextPage = Number(btn.dataset.page);
+    if (!Number.isInteger(nextPage) || nextPage === state.page) return;
+    state.page = nextPage;
+    renderAccounts();
+    document.querySelector(".table-wrap")?.scrollTo({ top: 0, behavior: "smooth" });
+  });
+}
+
+function bindDialogControls() {
   $("redeem-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const code = $("redeem-code-input").value.trim().toUpperCase();
@@ -481,10 +521,8 @@ function bindEvents() {
     }
   });
 
-  // Entire mail pill opens DNS MX inspector (except when clicking external inbox link)
   $("mail-pill").addEventListener("click", (event) => {
-    if (event.target.closest("a")) return;
-    openDomainsModal();
+    if (!event.target.closest("a")) openDomainsModal();
   });
   $("mail-pill").addEventListener("keydown", (event) => {
     if ((event.key === "Enter" || event.key === " ") && event.target === $("mail-pill")) {
@@ -507,77 +545,24 @@ function bindEvents() {
   $("detail-copy-json-btn").addEventListener("click", () => {
     if (state.detailAccount) copyText(JSON.stringify(state.detailAccount, null, 2), "JSON");
   });
-
   $("detail-copy-link-btn").addEventListener("click", () => {
     const link = state.detailAccount?.ownInvite?.inviteLink;
-    if (link) copyText(link, "link mời riêng");
+    if (link) copyText(link, "liên kết mời riêng");
   });
 
   document.querySelectorAll("[data-close-dialog]").forEach((btn) => {
     btn.addEventListener("click", () => $(btn.dataset.closeDialog)?.close());
   });
-
   document.querySelectorAll("dialog").forEach((dlg) => {
     dlg.addEventListener("click", (event) => {
       if (event.target === dlg) dlg.close();
     });
   });
+}
 
-  $("check-proxy-btn").addEventListener("click", checkProxy);
-
-  $("search-input").addEventListener("input", () => {
-    syncSearchControls();
-    state.page = 1;
-    clearTimeout(searchTimer);
-    searchTimer = setTimeout(renderAccounts, 80);
-  });
-  $("search-input").addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && $("search-input").value) {
-      clearTimeout(searchTimer);
-      $("search-input").value = "";
-      state.page = 1;
-      syncSearchControls();
-      renderAccounts();
-    }
-  });
-  $("search-clear-btn").addEventListener("click", () => {
-    clearTimeout(searchTimer);
-    $("search-input").value = "";
-    state.page = 1;
-    syncSearchControls();
-    renderAccounts();
-    $("search-input").focus();
-  });
-  $("reset-filter-btn").addEventListener("click", () => {
-    clearTimeout(searchTimer);
-    $("search-input").value = "";
-    syncSearchControls();
-    setFilter("all");
-  });
-
-  $("page-size-select")?.addEventListener("change", () => {
-    const val = Number($("page-size-select").value) || 10;
-    state.pageSize = val;
-    state.page = 1;
-    savePrefs();
-    renderAccounts();
-  });
-
-  $("pagination")?.addEventListener("click", (event) => {
-    const btn = event.target.closest("button[data-page]");
-    if (!btn || btn.disabled) return;
-    const nextPage = Number(btn.dataset.page);
-    if (!Number.isInteger(nextPage) || nextPage === state.page) return;
-    state.page = nextPage;
-    renderAccounts();
-    document.querySelector(".table-wrap")?.scrollTo({ top: 0, behavior: "smooth" });
-  });
-
-  // Global keyboard ergonomics: "/" focuses search, Ctrl+Enter runs batch
+function bindKeyboardShortcuts() {
   document.addEventListener("keydown", (event) => {
-    const openDialog = document.querySelector("dialog[open]");
-    if (openDialog) return;
-
+    if (document.querySelector("dialog[open]")) return;
     const tag = document.activeElement?.tagName;
     const isTyping = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.activeElement?.isContentEditable;
 
@@ -597,13 +582,14 @@ function bindEvents() {
 initTheme();
 restorePrefs();
 renderProxy(null, $("input-proxy").value.trim());
-initSpotlightCards();
-initButtonRipples();
 syncCountPresets();
 syncSearchControls();
-bindEvents();
+bindFormControls();
+bindLogControls();
+bindTableControls();
+bindDialogControls();
+bindKeyboardShortcuts();
 
-// Connect SSE immediately so accounts, KPIs, and console hydrate in <10ms without waiting on DNS MX checks
 connectEvents();
 refreshStatus().then((initialStatus) => {
   if (!initialStatus?.proxy?.info && !state.lastProxyInfo && $("input-proxy").value.trim()) {

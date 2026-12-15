@@ -2,8 +2,23 @@ import { $, createCopyButton, el, icon } from "./dom.js";
 import { animateNumber } from "./effects.js";
 
 export const MAX_LOG_LINES = 50;
-const EMPTY_LOG_TEXT = "Chờ lệnh chạy để ghi nhật ký theo thời gian thực…";
+const EMPTY_LOG_TEXT = "Sẵn sàng ghi nhận tiến trình xử lý theo thời gian thực…";
 const BASE_TITLE = "Buff Token Muse & VM";
+
+const LOG_TAG_LABELS = Object.freeze({
+  SYS: "Hệ thống",
+  MAIL: "Hộp thư",
+  AUTH: "Kết nối",
+  OTP: "Xác thực",
+  REG: "Tài khoản",
+  TOS: "Điều khoản",
+  VM: "Không gian",
+  BUFF: "Nhập mã",
+  CODE: "Mã riêng",
+  DONE: "Hoàn tất",
+  FAIL: "Sự cố",
+  STOP: "Tạm dừng",
+});
 
 let lastTableKey = "";
 let lastAccountsRef = null;
@@ -23,7 +38,7 @@ function makeBadge(className, label, withDot = false) {
   return span;
 }
 
-const LOG_TOKEN_RE = /([a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})|(https?:\/\/[^\s·)]+)|(HTTP\s+\d{3})|((?:FRL|VM)\s+[A-Za-z0-9-…]+|IP\s+\d{1,3}(?:\.\d{1,3}){3})|((?:mã(?:\s+(?:buff|mời riêng|riêng))?\s+)([A-Z0-9]{5,12}))/gi;
+const LOG_TOKEN_RE = /(?<email>[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})|(?<url>https?:\/\/[^\s·)]+)|(?<codePrefix>mã\s+(?:xác nhận|giới thiệu riêng|giới thiệu|mời riêng|buff|riêng)\s+)(?<code>[A-Z0-9]{5,12})|(?<idPrefix>(?:mã\s+tài\s+khoản|không\s+gian\s+làm\s+việc|IP|Mạng)\s+)(?<id>\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?|\d{8,24}|[a-f0-9]{6,12}…?)/gi;
 
 function appendHighlightedText(container, text) {
   let cursor = 0;
@@ -33,23 +48,19 @@ function appendHighlightedText(container, text) {
     if (match.index > cursor) {
       container.append(document.createTextNode(text.slice(cursor, match.index)));
     }
-    const [full, email, url, httpCode, idToken, codeWithPrefix, rawCode] = match;
-    if (email) {
-      container.append(el("span", "tok-email", email));
-    } else if (url) {
-      container.append(el("span", "tok-url", url));
-    } else if (httpCode) {
-      const isErr = /HTTP\s+[45]/.test(httpCode);
-      container.append(el("span", isErr ? "tok-http-err" : "tok-http", httpCode));
-    } else if (idToken) {
-      container.append(el("span", "tok-id", idToken));
-    } else if (codeWithPrefix && rawCode) {
-      const prefix = codeWithPrefix.slice(0, codeWithPrefix.length - rawCode.length);
-      container.append(document.createTextNode(prefix), el("span", "tok-code", rawCode));
+    const g = match.groups || {};
+    if (g.email) {
+      container.append(el("span", "tok-email", g.email));
+    } else if (g.url) {
+      container.append(el("span", "tok-url", g.url));
+    } else if (g.code) {
+      container.append(document.createTextNode(g.codePrefix || ""), el("span", "tok-code", g.code));
+    } else if (g.id) {
+      container.append(document.createTextNode(g.idPrefix || ""), el("span", "tok-id", g.id));
     } else {
-      container.append(document.createTextNode(full));
+      container.append(document.createTextNode(match[0]));
     }
-    cursor = match.index + full.length;
+    cursor = match.index + match[0].length;
   }
   if (cursor < text.length) {
     container.append(document.createTextNode(text.slice(cursor)));
@@ -77,16 +88,19 @@ function buildLogLine(entry, animate = false) {
     }
   }
   const tagKey = tag.toLowerCase();
+  const tagLabel = LOG_TAG_LABELS[tag] || tag;
   const row = el("div", `log-line is-${entry.level || "info"}${animate ? " is-enter" : ""}`);
+  const badge = el("span", `log-tag tag-${tagKey}`);
+  badge.append(el("i", "log-tag-dot"), tagLabel);
   row.append(
-    el("span", "log-ts", `[${time}]`),
-    el("span", `log-tag tag-${tagKey}`, tag),
+    el("span", "log-ts", time),
+    badge,
   );
-  if (entry.worker) row.append(el("span", "log-worker", `#${entry.worker}`));
+  if (entry.worker) row.append(el("span", "log-worker", `Luồng ${entry.worker}`));
   const msgEl = el("span", "log-msg");
   appendHighlightedText(msgEl, text);
   row.append(msgEl);
-  row.dataset.copyLine = `[${time}] [${tag}]${entry.worker ? ` [#${entry.worker}]` : ""} ${text}`;
+  row.dataset.copyLine = `${time} | ${tagLabel}${entry.worker ? ` | Luồng ${entry.worker}` : ""} | ${text}`;
   return row;
 }
 
@@ -120,7 +134,7 @@ export function createLogConsole(box, countEl, tailBtn) {
 
   function updateCount(n) {
     visibleCount = n;
-    countEl.textContent = `${n} dòng`;
+    countEl.textContent = `${n} mục`;
   }
 
   function stickToBottom(shouldStick) {
@@ -130,7 +144,7 @@ export function createLogConsole(box, countEl, tailBtn) {
 
   function showEmpty() {
     const empty = el("div", "log-empty");
-    empty.append(el("span", "", EMPTY_LOG_TEXT), el("span", "log-cursor"));
+    empty.append(el("span", "log-cursor"), el("span", "", EMPTY_LOG_TEXT));
     box.replaceChildren(empty);
     updateCount(0);
     syncTailBtn();
@@ -226,7 +240,7 @@ export function renderSummary(accounts) {
   animateNumber($("stat-activated"), activated);
   animateNumber($("stat-activated-pct"), activatedPct, (v) => `${Math.round(v)}%`);
   animateNumber($("stat-redeemed"), redeemed);
-  $("stat-redeemed-meta").textContent = `${redeemed}/${total} đã buff`;
+  $("stat-redeemed-meta").textContent = `${redeemed}/${total} đã nhập`;
   animateNumber($("stat-own-invite"), ownCount);
   $("stat-own-uses").textContent = `${usedTotal}/${maxTotal} lượt`;
 
@@ -264,15 +278,15 @@ export function renderProxy(info, configuredProxy = "") {
       const flagLabel = info.hosting && info.proxy ? "DC/Proxy" : info.hosting ? "DC" : "Proxy";
       pill.className = "status-pill is-warn";
       text.textContent = `${info.query} · ${info.countryCode} (${flagLabel})`;
-      text.title = `IP bị đánh dấu ${flagLabel}: ${info.query} (${info.countryCode} · ${info.isp}) — dễ dính checkpoint Meta`;
+      text.title = `IP bị đánh dấu ${flagLabel}: ${info.query} (${info.countryCode} · ${info.isp}), dễ bị yêu cầu xác minh bảo mật`;
     } else {
       pill.className = "status-pill is-ok";
       text.textContent = `${info.query} · ${info.countryCode}`;
-      text.title = `Proxy IP: ${info.query} (${info.countryCode} · ${info.isp})`;
+      text.title = `IP mạng: ${info.query} (${info.countryCode} · ${info.isp})`;
     }
   } else {
     pill.className = "status-pill is-err";
-    text.textContent = info.error ? "Proxy không hợp lệ" : "Proxy lỗi (502)";
+    text.textContent = info.error ? "Proxy không hợp lệ" : "Proxy không phản hồi";
     text.title = info.error || `Proxy ${maskProxyDisplay(info.proxy) || safeConfigured} không phản hồi`;
   }
 }
@@ -286,16 +300,16 @@ export function renderMailStatus(workerMail) {
     const dead = workerMail.deadDomains || [];
     mailPill.className = dead.length ? "status-pill is-warn is-clickable" : "status-pill is-ok is-clickable";
     statusText.textContent = dead.length
-      ? `Mail: ${workerMail.domainCount}/${workerMail.totalDomains} MX`
-      : `Mail: OK · ${workerMail.domainCount} MX`;
+      ? `Hộp thư: ${workerMail.domainCount}/${workerMail.totalDomains}`
+      : `Hộp thư: ${workerMail.domainCount} miền`;
     statusText.title = dead.length
-      ? `Đã lọc ${dead.length} domain lỗi: ${dead.map((d) => `${d.domain} (${d.reason})`).join(", ")}`
-      : `${workerMail.domainCount} domain hoạt động bình thường — nhấn để xem danh sách`;
+      ? `Đã lọc ${dead.length} tên miền lỗi: ${dead.map((d) => `${d.domain} (${d.reason})`).join(", ")}`
+      : `${workerMail.domainCount} tên miền hoạt động bình thường, nhấn để xem chi tiết`;
     deadBtn.hidden = dead.length === 0;
     if (dead.length) deadBtn.textContent = `${dead.length} lỗi`;
   } else {
     mailPill.className = "status-pill is-err is-clickable";
-    statusText.textContent = "Mail: Mất kết nối";
+    statusText.textContent = "Hộp thư: Mất kết nối";
     statusText.title = "";
     deadBtn.hidden = true;
   }
@@ -306,7 +320,7 @@ export function renderSseStatus(connected) {
   const text = $("sse-status-text");
   if (!pill || !text) return;
   pill.classList.toggle("is-reconnecting", !connected);
-  text.textContent = connected ? "Live" : "Kết nối lại…";
+  text.textContent = connected ? "Trực tuyến" : "Đang kết nối lại…";
 }
 
 function computeProgressPercent(job) {
@@ -383,119 +397,123 @@ export function filterAccounts(accounts, query, filter) {
   });
 }
 
-function buildAccountRow(row, index, mailUrl, freshEmail) {
-  const tr = document.createElement("tr");
-  const email = row.email || "";
+function makeActionButton(action, email, label, iconId = "") {
+  const btn = el("button", "btn btn-secondary btn-sm");
+  btn.type = "button";
+  btn.dataset.action = action;
+  btn.dataset.email = email;
+  if (iconId) btn.append(icon(iconId, "ic ic-xs"), el("span", "", label));
+  else btn.textContent = label;
+  return btn;
+}
 
-  if (freshEmail && email === freshEmail) {
-    tr.className = "is-fresh";
-  } else if (index < 12) {
-    tr.className = "is-row-enter";
-    tr.style.setProperty("--row-i", String(index));
-  }
-
-  // 1. Tài khoản
-  const tdEmail = document.createElement("td");
-  const emailWrap = el("div", "cell-primary");
-  emailWrap.append(el("span", "mono email-text", email || "-"));
-  if (email) emailWrap.append(createCopyButton(email, "email", "Copy email"));
-  tdEmail.append(emailWrap);
+function buildEmailCell(row, email) {
+  const td = document.createElement("td");
+  const wrap = el("div", "cell-primary");
+  wrap.append(el("span", "mono email-text", email || "-"));
+  if (email) wrap.append(createCopyButton(email, "email", "Sao chép email"));
+  td.append(wrap);
   if (row.profile) {
-    tdEmail.append(el("span", "sub-meta", `${row.profile.first} ${row.profile.last} · ${row.profile.dob}`));
+    td.append(el("span", "sub-meta", `${row.profile.first} ${row.profile.last} · ${row.profile.dob}`));
   }
+  return td;
+}
 
-  // 2. OTP & Định danh
-  const tdIds = document.createElement("td");
-  tdIds.append(
-    el("span", "mono", `OTP ${row.otp || "-"}`),
-    el("span", "sub-meta mono", `FRL ${row.frlAccountId || "-"}`),
+function buildIdentityCell(row) {
+  const td = document.createElement("td");
+  td.append(
+    el("span", "mono", `Mã ${row.otp || "-"}`),
+    el("span", "sub-meta mono", `ID ${row.frlAccountId || "-"}`),
   );
+  return td;
+}
 
-  // 3. Trạng thái & VM
-  const tdStatus = document.createElement("td");
+function buildStatusCell(row) {
+  const td = document.createElement("td");
   const act = row.activationStatus?.status;
   const isAdmitted = act?.waitlistStatus === "admitted" || act?.hasCompletedActivation;
-  tdStatus.append(makeBadge(isAdmitted ? "is-ok" : "is-warn", isAdmitted ? "Đã kích hoạt" : "Chưa xong", true));
+  td.append(makeBadge(isAdmitted ? "is-ok" : "is-warn", isAdmitted ? "Đã kích hoạt" : "Chưa xong", true));
   const vmWrap = el("div", "sub-meta-row");
-  const vmText = el("span", "sub-meta mono", `VM ${row.vm?.id ? `${row.vm.id.slice(0, 14)}…` : "-"}`);
+  const vmText = el("span", "sub-meta mono", row.vm?.id ? `${row.vm.id.slice(0, 14)}…` : "-");
   vmText.style.marginTop = "0";
   if (row.vm?.id) vmText.title = row.vm.id;
   vmWrap.append(vmText);
-  if (row.vm?.id) vmWrap.append(createCopyButton(row.vm.id, "VM ID", "Copy VM ID"));
-  tdStatus.append(vmWrap);
+  if (row.vm?.id) vmWrap.append(createCopyButton(row.vm.id, "mã không gian", "Sao chép mã không gian"));
+  td.append(vmWrap);
+  return td;
+}
 
-  // 4. Mã đã nhập
-  const tdRedeem = document.createElement("td");
-  const redeemedOk = Boolean(row.hasRedeemedInviteCode || row.redeemResult?.status === 200);
+function buildRedeemCell(row, redeemedOk) {
+  const td = document.createElement("td");
   if (redeemedOk) {
-    tdRedeem.append(makeBadge("is-accent mono", row.redeemResult?.code || "Đã nhập"));
+    td.append(makeBadge("is-accent mono", row.redeemResult?.code || "Đã nhập"));
   } else if (row.redeemResult) {
-    tdRedeem.append(makeBadge("is-warn mono", `${row.redeemResult.code}: ${row.redeemResult.status}`));
+    td.append(makeBadge("is-warn mono", `${row.redeemResult.code}: ${row.redeemResult.status}`));
   } else {
-    tdRedeem.append(makeBadge("", "Chưa nhập"));
+    td.append(makeBadge("", "Chưa nhập"));
   }
+  return td;
+}
 
-  // 5. Mã mời riêng (click directly on badge OR icon to copy)
-  const tdOwn = document.createElement("td");
-  if (row.ownInvite?.code) {
-    const used = Number(row.ownInvite.useCount) || 0;
-    const max = Number(row.ownInvite.maxUses) || 30;
-    const ratio = Math.min(100, Math.round((used / Math.max(1, max)) * 100));
-
-    const wrap = el("div", "cell-primary");
-    const codeBadge = makeBadge("is-ok mono badge-copyable", row.ownInvite.code);
-    codeBadge.dataset.action = "copy";
-    codeBadge.dataset.copyValue = row.ownInvite.code;
-    codeBadge.dataset.copyLabel = "mã mời";
-    codeBadge.title = "Nhấn để copy mã mời riêng";
-    wrap.append(codeBadge, createCopyButton(row.ownInvite.code, "mã mời", "Copy mã mời riêng"));
-
-    const quota = el("div", "mini-quota");
-    const bar = el("span", "mini-quota-bar");
-    const fill = el("i");
-    fill.style.width = `${ratio}%`;
-    bar.append(fill);
-    quota.append(bar, el("span", "mono", `${used}/${max}`));
-    tdOwn.append(wrap, quota);
-  } else {
-    tdOwn.append(makeBadge("", "Chưa có"));
+function buildOwnInviteCell(row) {
+  const td = document.createElement("td");
+  if (!row.ownInvite?.code) {
+    td.append(makeBadge("", "Chưa có"));
+    return td;
   }
+  const used = Number(row.ownInvite.useCount) || 0;
+  const max = Number(row.ownInvite.maxUses) || 30;
+  const ratio = Math.min(100, Math.round((used / Math.max(1, max)) * 100));
 
-  // 6. Thao tác (delegated via data-action + data-email)
-  const tdActions = el("td", "col-actions");
+  const wrap = el("div", "cell-primary");
+  const codeBadge = makeBadge("is-ok mono badge-copyable", row.ownInvite.code);
+  codeBadge.dataset.action = "copy";
+  codeBadge.dataset.copyValue = row.ownInvite.code;
+  codeBadge.dataset.copyLabel = "mã mời";
+  codeBadge.title = "Nhấn để sao chép mã mời riêng";
+  wrap.append(codeBadge, createCopyButton(row.ownInvite.code, "mã mời", "Sao chép mã mời riêng"));
+
+  const quota = el("div", "mini-quota");
+  const bar = el("span", "mini-quota-bar");
+  const fill = el("i");
+  fill.style.width = `${ratio}%`;
+  bar.append(fill);
+  quota.append(bar, el("span", "mono", `${used}/${max}`));
+  td.append(wrap, quota);
+  return td;
+}
+
+function buildActionsCell(row, email, mailUrl, redeemedOk) {
+  const td = el("td", "col-actions");
   const actWrap = el("div", "row-actions");
 
-  if (!redeemedOk && row.cookieJarPath) {
-    const btn = el("button", "btn btn-secondary btn-sm", "Nhập mã");
-    btn.type = "button";
-    btn.dataset.action = "redeem";
-    btn.dataset.email = email;
-    actWrap.append(btn);
-  }
-  if (!row.ownInvite?.code && row.cookieJarPath) {
-    const btn = el("button", "btn btn-secondary btn-sm", "Tạo mã");
-    btn.type = "button";
-    btn.dataset.action = "activate";
-    btn.dataset.email = email;
-    actWrap.append(btn);
-  }
+  if (!redeemedOk && row.cookieJarPath) actWrap.append(makeActionButton("redeem", email, "Nhập mã"));
+  if (!row.ownInvite?.code && row.cookieJarPath) actWrap.append(makeActionButton("activate", email, "Tạo mã"));
 
   const mailLink = el("a", "btn btn-secondary btn-sm");
   mailLink.href = `${mailUrl}/?to=${encodeURIComponent(email)}`;
   mailLink.target = "_blank";
   mailLink.rel = "noreferrer";
   mailLink.append(icon("ic-mail", "ic ic-xs"), el("span", "", "Hộp thư"));
-  actWrap.append(mailLink);
+  actWrap.append(mailLink, makeActionButton("detail", email, "Chi tiết", "ic-eye"));
 
-  const detailBtn = el("button", "btn btn-secondary btn-sm");
-  detailBtn.type = "button";
-  detailBtn.dataset.action = "detail";
-  detailBtn.dataset.email = email;
-  detailBtn.append(icon("ic-eye", "ic ic-xs"), el("span", "", "Chi tiết"));
-  actWrap.append(detailBtn);
+  td.append(actWrap);
+  return td;
+}
 
-  tdActions.append(actWrap);
-  tr.append(tdEmail, tdIds, tdStatus, tdRedeem, tdOwn, tdActions);
+function buildAccountRow(row, index, mailUrl, freshEmail) {
+  const tr = document.createElement("tr");
+  const email = row.email || "";
+  if (freshEmail && email === freshEmail) tr.className = "is-fresh";
+  const redeemedOk = Boolean(row.hasRedeemedInviteCode || row.redeemResult?.status === 200);
+  tr.append(
+    buildEmailCell(row, email),
+    buildIdentityCell(row),
+    buildStatusCell(row),
+    buildRedeemCell(row, redeemedOk),
+    buildOwnInviteCell(row),
+    buildActionsCell(row, email, mailUrl, redeemedOk),
+  );
   return tr;
 }
 
@@ -610,10 +628,10 @@ export function openDetailDialog(row) {
   $("detail-sub").textContent = row.createdAt ? `Tạo lúc ${new Date(row.createdAt).toLocaleString("vi-VN")}` : "Dữ liệu phiên & kích hoạt";
 
   const pairs = [
-    ["FRL Account ID", row.frlAccountId || "-"],
-    ["VM ID", row.vm?.id || "-"],
+    ["Mã tài khoản", row.frlAccountId || "-"],
+    ["Mã không gian", row.vm?.id || "-"],
     ["Mã mời riêng", row.ownInvite?.code || "-"],
-    ["File Cookie", row.cookieJarPath ? row.cookieJarPath.split(/[\\/]/).pop() : "Không lưu"],
+    ["Tệp phiên", row.cookieJarPath ? row.cookieJarPath.split(/[\\/]/).pop() : "Không lưu"],
   ];
   const frag = document.createDocumentFragment();
   for (const [label, value] of pairs) {
