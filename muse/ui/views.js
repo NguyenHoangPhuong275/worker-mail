@@ -274,8 +274,9 @@ export function renderProxy(info, configuredProxy = "") {
     return;
   }
   if (info.query) {
-    if (info.hosting || info.proxy) {
-      const flagLabel = info.hosting && info.proxy ? "DC/Proxy" : info.hosting ? "DC" : "Proxy";
+    const flaggedProxy = info.isProxy === true || info.proxy === true;
+    if (info.hosting || flaggedProxy) {
+      const flagLabel = info.hosting && flaggedProxy ? "DC/Proxy" : info.hosting ? "DC" : "Proxy";
       pill.className = "status-pill is-warn";
       text.textContent = `${info.query} · ${info.countryCode} (${flagLabel})`;
       text.title = `IP bị đánh dấu ${flagLabel}: ${info.query} (${info.countryCode} · ${info.isp}), dễ bị yêu cầu xác minh bảo mật`;

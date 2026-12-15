@@ -145,13 +145,14 @@ function parseLogEntry(rawText, level = "info", meta = {}) {
 function formatBlockedError(error, ipInfo, ipStats) {
   const base = humanizeRunError(error).replace(/,\s*(?:nên|cần|hãy)\s+đổi IP.*$/i, "");
   if (!ipInfo?.query) return humanizeRunError(error);
+  const flaggedProxy = ipInfo.isProxy === true || ipInfo.proxy === true;
   const parts = [];
   if (ipInfo.isp) parts.push(ipInfo.isp);
   if (ipInfo.hosting) parts.push("trung tâm dữ liệu");
-  if (ipInfo.proxy) parts.push("mạng Proxy/VPN");
+  if (flaggedProxy) parts.push("mạng Proxy/VPN");
   if (ipStats?.ok > 0) parts.push(`đã tạo ${ipStats.ok} tài khoản`);
   const detail = parts.length ? ` (${parts.join(" · ")})` : "";
-  const advice = (ipInfo.hosting || ipInfo.proxy) ? "hãy đổi sang IP dân cư sạch" : "hãy đổi IP mạng";
+  const advice = (ipInfo.hosting || flaggedProxy) ? "hãy đổi sang IP dân cư sạch" : "hãy đổi IP mạng";
   return `${base} trên IP ${ipInfo.query}${detail}, ${advice}`;
 }
 
@@ -395,7 +396,7 @@ export function createMuseApp({
       client?.close?.();
     }
     lastProxyInfo = info
-      ? { ...info, checkedAt: new Date().toISOString(), proxy: maskedProxy }
+      ? { ...info, isProxy: info.proxy === true, checkedAt: new Date().toISOString(), proxy: maskedProxy }
       : { ok: false, proxy: maskedProxy, checkedAt: new Date().toISOString() };
     emit("proxy", lastProxyInfo);
     return info;
