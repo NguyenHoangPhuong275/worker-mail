@@ -1,15 +1,35 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { extractOtpFromMail, createWorkerMailClient } from "../muse/mail-client.mjs";
-import { parseCurlOutput } from "../muse/http-client.mjs";
-import { extractAccessStatus, runMuseAccount } from "../muse/muse-flow.mjs";
+import { CookieJar } from "../muse/cookie-jar.mjs";
+import { checkDomainsMx, extractOtpFromMail, createWorkerMailClient } from "../muse/mail-client.mjs";
+import { createMuseHttpClient } from "../muse/http-client.mjs";
+import { extractAccessStatus, runConcurrentBatch, runMuseAccount } from "../muse/muse-flow.mjs";
 import { parseCliArgs } from "../muse/cli.mjs";
 import { accountsToCsv, appendAccount, readAccounts, updateAccount } from "../muse/store.mjs";
 import { createMuseApp } from "../muse/server.mjs";
+
+test("CookieJar handles Set-Cookie, Max-Age=0, __Host- prefix, and Netscape roundtrip", () => {
+  const jar = new CookieJar();
+  jar.applySetCookies("https://muse.ai/api/auth", [
+    "datr=abc123; Max-Age=3600; Path=/; Domain=.muse.ai; HttpOnly; Secure",
+    "__Host-hatch_one_tap=secret1; Path=/; Secure; HttpOnly",
+    "temp=old; Path=/",
+  ]);
+  assert.match(jar.headerFor("https://muse.ai/api/hatch/invite"), /datr=abc123/);
+  assert.match(jar.headerFor("https://muse.ai/api/hatch/invite"), /__Host-hatch_one_tap=secret1/);
+
+  jar.applySetCookies("https://muse.ai/api/auth", ["temp=; Max-Age=0; Path=/"]);
+  assert.doesNotMatch(jar.headerFor("https://muse.ai/api/auth"), /temp=/);
+
+  const restored = CookieJar.fromNetscape(jar.toNetscape());
+  assert.match(restored.headerFor("https://muse.ai/api/hatch/invite"), /datr=abc123/);
+  assert.match(restored.headerFor("https://muse.ai/api/hatch/invite"), /__Host-hatch_one_tap=secret1/);
+});
 
 test("extractOtpFromMail prioritizes worker-mail verification and supports Japanese HTML fallback", () => {
   assert.deepEqual(
@@ -27,15 +47,39 @@ test("extractOtpFromMail prioritizes worker-mail verification and supports Japan
   assert.equal(extractOtpFromMail({ text: "Welcome without digits", html: "" }), null);
 });
 
-test("parseCurlOutput separates HTTP code and JSON body", () => {
-  const parsed = parseCurlOutput('{"ok":true}\n__HTTP_CODE__:201');
-  assert.equal(parsed.status, 201);
-  assert.deepEqual(parsed.json, { ok: true });
+test("createMuseHttpClient persists cookies across calls, retries 502, and saves jar on saveCookies", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "muse-http-"));
+  const jarPath = join(dir, "cookies.txt");
+  let attempts = 0;
+  const seenCookies = [];
 
-  const plain = parseCurlOutput("Not Found\n__HTTP_CODE__:404");
-  assert.equal(plain.status, 404);
-  assert.equal(plain.json, null);
-  assert.equal(plain.text, "Not Found");
+  const client = createMuseHttpClient({
+    proxy: "",
+    cookieJarPath: jarPath,
+    sleepImpl: async () => {},
+    transportImpl: async (_m, url, headers) => {
+      seenCookies.push(headers.Cookie || "");
+      attempts += 1;
+      if (url.endsWith("/first") && attempts === 1) return { status: 502, headers: {}, text: "Bad Gateway" };
+      if (url.endsWith("/first")) return { status: 200, headers: { "set-cookie": ["hatch_sess=s1; Path=/; Domain=.muse.ai; Secure; HttpOnly"] }, text: '{"ok":true}' };
+      return { status: 200, headers: {}, text: '{"step":2}' };
+    },
+  });
+
+  try {
+    const r1 = await client.request("GET", "https://muse.ai/first");
+    assert.equal(r1.status, 200);
+    assert.equal(attempts, 2);
+    const r2 = await client.request("GET", "https://muse.ai/second");
+    assert.equal(r2.status, 200);
+    assert.match(seenCookies[2], /hatch_sess=s1/);
+    client.saveCookies();
+    assert.equal(existsSync(jarPath), true);
+    assert.match(readFileSync(jarPath, "utf8"), /hatch_sess\ts1/);
+  } finally {
+    client.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("extractAccessStatus parses Next.js Flight payload in either field order", () => {
@@ -52,52 +96,98 @@ test("extractAccessStatus parses Next.js Flight payload in either field order", 
   });
 });
 
-test("parseCliArgs parses muse CLI options and validates flags", () => {
-  const opts = parseCliArgs(["--count", "2", "--invite-code", "65ORSA", "--direct", "--no-own-invite", "--no-save-cookies"]);
-  assert.equal(opts.count, 2);
+test("parseCliArgs parses muse CLI options including concurrency and positional code", () => {
+  const opts = parseCliArgs(["--count", "4", "--concurrency", "3", "--invite-code", "65ORSA", "--direct", "--no-own-invite", "--no-save-cookies"]);
+  assert.equal(opts.count, 4);
+  assert.equal(opts.concurrency, 3);
   assert.equal(opts.inviteCode, "65ORSA");
   assert.equal(opts.proxy, "");
   assert.equal(opts.activateOwnInvite, false);
   assert.equal(opts.saveCookies, false);
 
-  const positional = parseCliArgs(["65ORSA"]);
-  assert.equal(positional.inviteCode, "65ORSA");
-
+  assert.equal(parseCliArgs(["65ORSA"]).inviteCode, "65ORSA");
   assert.throws(() => parseCliArgs(["--unknown"]), /Unknown argument/);
   assert.throws(() => parseCliArgs(["--invite-code"]), /Missing value/);
 });
 
-test("createWorkerMailClient reads domains and waits for OTP", async () => {
+test("createWorkerMailClient caches domains and receives partial WebSocket OTP immediately", async () => {
+  let consoleCalls = 0;
+  let socketInstance = null;
+
+  class FakeSocket extends EventEmitter {
+    constructor(url, opts) {
+      super();
+      this.url = url;
+      this.opts = opts;
+      socketInstance = this;
+      queueMicrotask(() => {
+        this.emit("message", Buffer.from(JSON.stringify({
+          type: "mailbox",
+          changed: { id: "m1", otp: null, partial: true },
+        })));
+      });
+    }
+    close() {}
+  }
+
   const client = createWorkerMailClient({
     baseUrl: "http://127.0.0.1:8787",
     authToken: "secret-token",
+    WebSocketImpl: FakeSocket,
+    resolveMxImpl: async (domain) => {
+      if (domain === "dead.tokyo") throw Object.assign(new Error("queryMx ESERVFAIL"), { code: "ESERVFAIL" });
+      return [{ exchange: "route1.mx.cloudflare.net", priority: 10 }];
+    },
     fetchImpl: async (url, init) => {
       assert.equal(init.headers.Authorization, "Bearer secret-token");
       if (url.endsWith("/api/console")) {
-        return new Response(JSON.stringify({ ok: true, domains: ["example.test"] }), { status: 200 });
+        consoleCalls += 1;
+        return new Response(JSON.stringify({ ok: true, domains: ["dead.tokyo", "example.test"] }), { status: 200 });
       }
-      if (url.includes("/api/mail/otp")) {
-        return new Response(JSON.stringify({ ok: true, otp: "123456", receivedAt: 1000, verification: { status: "detected", code: "123456" } }), { status: 200 });
+      if (url.includes("/api/mail/message?")) {
+        return new Response(JSON.stringify({ ok: true, data: { id: "m1", text: "認証コード 828471" } }), { status: 200 });
       }
-      return new Response(JSON.stringify({ ok: true, data: { id: "m1", subject: "Confirm", receivedAt: 1000 } }), { status: 200 });
+      return new Response(JSON.stringify({ ok: true, data: null }), { status: 200 });
     },
   });
 
-  const addr = await client.pickAddress();
-  assert.match(addr, /^[a-z]+\d{6}@example\.test$/);
-  const otp = await client.waitForOtp(addr, { sleepImpl: async () => {} });
-  assert.equal(otp.otp, "123456");
+  const health = await client.getDomainHealth();
+  assert.deepEqual(health.healthy, ["example.test"]);
+  assert.deepEqual(health.dead, [{ domain: "dead.tokyo", reason: "ESERVFAIL" }]);
+
+  const a1 = await client.pickAddress();
+  const a2 = await client.pickAddress(a1);
+  assert.equal(consoleCalls, 1);
+  assert.match(a2, /@example\.test$/);
+
+  const otp = await client.waitForOtp(a2, { pollIntervalMs: 5000 });
+  assert.equal(otp.otp, "828471");
+  assert.match(socketInstance.url, /^ws:\/\/127\.0\.0\.1:8787\/api\/mail\/live\?to=/);
 });
 
-test("runMuseAccount executes complete registration, VM provisioning, invite redeem, and own invite activation", async () => {
+test("checkDomainsMx isolates healthy Cloudflare domains from ESERVFAIL domains", async () => {
+  const res = await checkDomainsMx(["cybersafe.tokyo", "kenjaku.online", "vywife71.tokyo"], {
+    resolveMxImpl: async (d) => {
+      if (d !== "kenjaku.online") throw Object.assign(new Error("ESERVFAIL"), { code: "ESERVFAIL" });
+      return [{ exchange: "route1.mx.cloudflare.net" }];
+    },
+  });
+  assert.deepEqual(res.healthy, ["kenjaku.online"]);
+  assert.equal(res.dead.length, 2);
+});
+
+test("runMuseAccount skips redundant SSR pages on happy path and completes full flow", async () => {
   const calls = [];
+  let saved = false;
+  let closed = false;
   const mailClient = {
     pickAddress: async () => "lumika123456@example.test",
-    getMessages: async () => ({ status: 200, json: { messages: [] } }),
-    waitForOtp: async () => ({ otp: "654321", source: "worker-mail:/api/mail/otp", mail: { id: "m1" } }),
+    waitForOtp: async () => ({ otp: "654321", source: "worker-mail:verification", mail: { id: "m1" } }),
   };
   const httpClient = {
     cookieJarPath: "cookies.txt",
+    saveCookies: () => { saved = true; },
+    close: () => { closed = true; },
     request: async (method, url, opts) => {
       calls.push(`${method} ${url}`);
       if (url.endsWith("/api/consent/status")) return { status: 200, json: { datr: "d1" }, text: "{}" };
@@ -109,7 +199,6 @@ test("runMuseAccount executes complete registration, VM provisioning, invite red
       }
       if (url.endsWith("/api/auth/native/register-completion")) return { status: 200, json: { auth_meta_session: { frl_account_id: "999" } }, text: "{}" };
       if (url.endsWith("/api/auth/save-account")) return { status: 200, json: { saved: true }, text: "{}" };
-      if (url.endsWith("/access/disclosure")) return { status: 200, json: null, text: "<html>disclosure</html>" };
       if (url.endsWith("/api/hatch/accept-tos")) return { status: 200, json: { success: true }, text: "{}" };
       if (url.endsWith("/api/hatch/stateful-sharing")) return { status: 200, json: { enabled: false }, text: "{}" };
       if (url.endsWith("/?activation_view=setup")) return { status: 200, json: null, text: "<html>setup</html>" };
@@ -124,9 +213,6 @@ test("runMuseAccount executes complete registration, VM provisioning, invite red
         return { status: 200, json: { code: "OWN123", invite_link: "https://muse.ai/join", max_uses: 30, use_count: 0 }, text: "{}" };
       }
       if (url.endsWith("/api/auth/check")) return { status: 200, json: { outcome: "validated", viewer_id: "v1" }, text: "{}" };
-      if (url === "https://muse.ai/") {
-        return { status: 200, json: null, text: '\\"resolvedDestination\\":\\"main_app\\",\\"status\\":{\\"isGeoGated\\":false,\\"hasCompletedActivation\\":true}' };
-      }
       if (method === "GET" && url.endsWith("/api/hatch/invite")) return { status: 200, json: { has_redeemed_invite_code: true }, text: "{}" };
       throw new Error("Unexpected call " + method + " " + url);
     },
@@ -139,13 +225,16 @@ test("runMuseAccount executes complete registration, VM provisioning, invite red
   assert.equal(result.redeemResult.status, 200);
   assert.equal(result.ownInvite.code, "OWN123");
   assert.equal(result.hasRedeemedInviteCode, true);
+  assert.equal(saved, true);
+  assert.equal(closed, true);
+  assert.equal(calls.includes("GET https://muse.ai/access/disclosure"), false);
+  assert.equal(calls.includes("GET https://muse.ai/"), false);
   assert.ok(calls.indexOf("GET https://muse.ai/?activation_view=setup") < calls.indexOf("POST https://muse.ai/api/hatch/invite-code/redeem"));
 });
 
-test("runMuseAccount stops early with clear error when proxy is geo-gated", async () => {
+test("runMuseAccount stops early with clear error when accept-tos hits geo-gate 403", async () => {
   const mailClient = {
     pickAddress: async () => "lumika123456@example.test",
-    getMessages: async () => ({ status: 200, json: { messages: [] } }),
     waitForOtp: async () => ({ otp: "654321", source: "worker-mail:/api/mail/otp", mail: {} }),
   };
   const httpClient = {
@@ -156,12 +245,36 @@ test("runMuseAccount stops early with clear error when proxy is geo-gated", asyn
       if (url.endsWith("/api/auth/native/confirm-otp")) return { status: 200, json: {}, text: "{}" };
       if (url.endsWith("/api/auth/native/register-completion")) return { status: 200, json: { auth_meta_session: {} }, text: "{}" };
       if (url.endsWith("/api/auth/save-account")) return { status: 200, json: {}, text: "{}" };
-      if (url.endsWith("/access/disclosure")) return { status: 307, json: null, text: "" };
+      if (url.endsWith("/api/hatch/accept-tos")) return { status: 403, json: { error: "Forbidden" }, text: '{"error":"Forbidden"}' };
       if (url.endsWith("/access")) return { status: 200, json: null, text: '\\"resolvedDestination\\":\\"waitlist\\",\\"status\\":{\\"isGeoGated\\":true}' };
       throw new Error("Unexpected " + url);
     },
   };
   await assert.rejects(() => runMuseAccount({ mailClient, httpClient, sleepImpl: async () => {} }), /geo-gate/i);
+});
+
+test("runConcurrentBatch limits worker concurrency and stops when aborted", async () => {
+  const controller = new AbortController();
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const completed = [];
+
+  await runConcurrentBatch({
+    count: 6,
+    concurrency: 2,
+    signal: controller.signal,
+    runOne: async (index) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((r) => setTimeout(r, 15));
+      completed.push(index);
+      inFlight -= 1;
+      if (completed.length >= 2) controller.abort();
+    },
+  });
+
+  assert.equal(maxInFlight, 2);
+  assert.ok(completed.length < 6);
 });
 
 test("store reads, appends, updates accounts newest-first and exports CSV", () => {
@@ -208,7 +321,7 @@ async function invokeApp(app, method, url, body) {
   return { status: statusCode, headers, text, json };
 }
 
-test("createMuseApp serves UI, status, batch run, and per-account invite actions", async () => {
+test("createMuseApp serves UI, status, batch run with concurrency, stop, and per-account invite actions", async () => {
   const dir = mkdtempSync(join(tmpdir(), "muse-ui-"));
   const accountsFile = join(dir, "accounts.jsonl");
   const cookiesDir = join(dir, "cookies");
@@ -235,6 +348,8 @@ test("createMuseApp serves UI, status, batch run, and per-account invite actions
     createMailClient: () => ({}),
     createHttpClient: () => ({
       checkProxyIp: async () => ({ query: "175.133.142.182", countryCode: "JP", isp: "KDDI" }),
+      saveCookies: () => {},
+      close: () => {},
     }),
     runAccountFn: async ({ onProgress }) => {
       onProgress({ stepId: "mail", state: "done", detail: "new@test" });
@@ -267,10 +382,10 @@ test("createMuseApp serves UI, status, batch run, and per-account invite actions
     assert.equal(ownRes.status, 200);
     assert.equal(ownRes.json.account.ownInvite.code, "OWN999");
 
-    const runRes = await invokeApp(app, "POST", "/api/muse/run", { count: 1, inviteCode: "65ORSA" });
+    const runRes = await invokeApp(app, "POST", "/api/muse/run", { count: 2, concurrency: 2, inviteCode: "65ORSA" });
     assert.equal(runRes.status, 202);
-    for (let i = 0; i < 40 && app.getJob().running; i++) await new Promise((r) => setTimeout(r, 10));
-    assert.equal(app.getJob().succeeded, 1);
+    for (let i = 0; i < 50 && app.getJob().running; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(app.getJob().succeeded, 2);
 
     const csvRes = await invokeApp(app, "GET", "/api/muse/accounts/export?format=csv");
     assert.equal(csvRes.status, 200);

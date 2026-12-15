@@ -4,12 +4,13 @@ Công cụ tạo, kích hoạt tài khoản `muse.ai` và lấy OTP tự động
 
 ## Cấu trúc
 
-- `muse/mail-client.mjs`: Đọc cấu hình từ `.env`, lấy domain từ `/api/console`, sinh địa chỉ bằng `public/assets/address-generator.js` và chờ OTP qua `/api/mail/otp` và `/api/mail/messages`.
-- `muse/http-client.mjs`: Gửi yêu cầu qua `curl.exe` với proxy HTTP (`127.0.0.1:60000`) và cookie jar tách riêng từng tài khoản.
-- `muse/muse-flow.mjs`: Thực hiện đầy đủ quy trình đăng ký, xác thực OTP, chấp nhận điều khoản, cấp VM (`/?activation_view=setup`, `/api/session`, `/api/hatch/vm/wake`, `/api/hatch/token`), nhập mã mời từ người khác và kích hoạt mã mời riêng.
+- `muse/mail-client.mjs`: Đọc cấu hình từ `.env`, cache danh sách domain từ `/api/console`, sinh địa chỉ bằng `public/assets/address-generator.js` và nhận OTP tức thời qua WebSocket `/api/mail/live` (kèm polling dự phòng `/api/mail/messages`).
+- `muse/cookie-jar.mjs`: Quản lý cookie RFC 6265 trong bộ nhớ và đọc/ghi tệp định dạng Netscape.
+- `muse/http-client.mjs`: Kết nối Node `https` keep-alive qua HTTP `CONNECT` proxy (`127.0.0.1:60000`), giải nén `br`/`gzip`/`deflate`, hỗ trợ `AbortSignal` và retry tự động.
+- `muse/muse-flow.mjs`: Tách rõ từng giai đoạn đăng ký, xác thực OTP, chấp nhận điều khoản, cấp/wake VM song song, nhập mã mời, kích hoạt mã mời riêng và hỗ trợ chạy nhiều luồng (`--concurrency`).
 - `muse/store.mjs`: Đọc, cập nhật và xuất CSV/JSONL danh sách tài khoản trong `muse/output/accounts.jsonl`.
 - `muse/cli.mjs`: Điểm chạy CLI.
-- `muse/server.mjs` & `muse/ui/`: Giao diện web trực quan (`http://127.0.0.1:8788`) theo dõi tiến trình SSE, kiểm tra proxy, chạy hàng loạt, nhập/tạo mã mời và xuất danh sách.
+- `muse/server.mjs` & `muse/ui/`: Giao diện web trực quan (`http://127.0.0.1:8788`) theo dõi tiến trình SSE, kiểm tra proxy, chạy nhiều luồng, hủy tức thì, nhập/tạo mã mời và xuất danh sách.
 
 ## Cách chạy Web UI
 

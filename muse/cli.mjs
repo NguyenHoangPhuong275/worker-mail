@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createWorkerMailClient, loadWorkerMailConfig } from "./mail-client.mjs";
 import { createMuseHttpClient } from "./http-client.mjs";
-import { runMuseAccount } from "./muse-flow.mjs";
+import { runConcurrentBatch, runMuseAccount } from "./muse-flow.mjs";
 import { appendAccount } from "./store.mjs";
 
 const MUSE_DIR = dirname(fileURLToPath(import.meta.url));
@@ -15,6 +15,7 @@ const DEFAULT_COOKIES_DIR = join(MUSE_DIR, "output", "cookies");
 export function parseCliArgs(argv) {
   const options = {
     count: 1,
+    concurrency: 1,
     inviteCode: process.env.MUSE_INVITE_CODE || "",
     activateOwnInvite: true,
     proxy: process.env.MUSE_PROXY ?? "http://127.0.0.1:60000",
@@ -35,6 +36,7 @@ export function parseCliArgs(argv) {
     const arg = argv[i];
     if (arg === "--help" || arg === "-h") options.help = true;
     else if (arg === "--count") options.count = Math.max(1, Number(nextValue(i++, arg)));
+    else if (arg === "--concurrency") options.concurrency = Math.min(10, Math.max(1, Number(nextValue(i++, arg))));
     else if (arg === "--invite-code") options.inviteCode = nextValue(i++, arg).trim();
     else if (arg === "--no-own-invite") options.activateOwnInvite = false;
     else if (arg === "--proxy") options.proxy = nextValue(i++, arg);
@@ -56,6 +58,7 @@ function usage() {
 
 Options:
   --count <n>          Số tài khoản cần tạo (mặc định: 1)
+  --concurrency <n>    Số luồng chạy song song (mặc định: 1, tối đa: 10)
   --invite-code <code> Mã mời của người khác để nhập (ví dụ: 65ORSA)
   --no-own-invite      Không kích hoạt mã mời riêng của tài khoản vừa tạo
   --proxy <url>        HTTP proxy (mặc định: http://127.0.0.1:60000)
@@ -79,42 +82,48 @@ async function main() {
   const mailClient = createWorkerMailClient(mailConfig);
   const probeClient = createMuseHttpClient({ proxy: options.proxy });
   const proxyInfo = await probeClient.checkProxyIp().catch(() => null);
+  probeClient.close();
   console.log(
-    `[init] worker-mail=${mailConfig.baseUrl} proxy=${options.proxy || "direct"}` +
-      (proxyInfo ? ` ip=${proxyInfo.query} (${proxyInfo.countryCode}/${proxyInfo.isp})` : options.proxy ? " (proxy unreachable/502)" : ""),
+    `[init] worker-mail=${mailConfig.baseUrl} proxy=${options.proxy || "direct"} concurrency=${options.concurrency}` +
+      (proxyInfo ? ` ip=${proxyInfo.query} (${proxyInfo.countryCode}/${proxyInfo.isp})` : ""),
   );
 
   if (options.saveCookies) mkdirSync(options.cookiesDir, { recursive: true });
   mkdirSync(dirname(options.out), { recursive: true });
 
   const results = [];
-  for (let i = 0; i < options.count; i++) {
-    console.log(`\n=== Account ${i + 1}/${options.count} ===`);
-    const cookieJarPath = options.saveCookies
-      ? join(options.cookiesDir, `account-${Date.now()}-${i + 1}.txt`)
-      : join(tmpdir(), `muse-cookies-${process.pid}-${Date.now()}-${i + 1}.txt`);
-    const httpClient = createMuseHttpClient({ proxy: options.proxy, cookieJarPath });
-    try {
-      const record = await runMuseAccount({
-        mailClient,
-        httpClient,
-        inviteCode: options.inviteCode,
-        activateOwnInvite: options.activateOwnInvite,
-        region: options.region,
-        otpTimeoutMs: options.otpTimeoutMs,
-        log: console.log,
-      });
-      if (!options.saveCookies) record.cookieJarPath = null;
-      appendAccount(options.out, record);
-      results.push({ ok: true, email: record.email, ownInvite: record.ownInvite?.code ?? null });
-      console.log(`[done] ${record.email} -> saved to ${options.out}`);
-    } catch (error) {
-      results.push({ ok: false, error: error.message });
-      console.error(`[fail] ${error.message}`);
-    } finally {
-      if (!options.saveCookies) rmSync(cookieJarPath, { force: true });
-    }
-  }
+  await runConcurrentBatch({
+    count: options.count,
+    concurrency: options.concurrency,
+    runOne: async (index, total) => {
+      const prefix = options.concurrency > 1 ? `[#${index}] ` : "";
+      console.log(`\n=== Account ${index}/${total} ===`);
+      const cookieJarPath = options.saveCookies
+        ? join(options.cookiesDir, `account-${Date.now()}-${index}.txt`)
+        : join(tmpdir(), `muse-cookies-${process.pid}-${Date.now()}-${index}.txt`);
+      const httpClient = createMuseHttpClient({ proxy: options.proxy, cookieJarPath });
+      try {
+        const record = await runMuseAccount({
+          mailClient,
+          httpClient,
+          inviteCode: options.inviteCode,
+          activateOwnInvite: options.activateOwnInvite,
+          region: options.region,
+          otpTimeoutMs: options.otpTimeoutMs,
+          log: (msg) => console.log(prefix + msg),
+        });
+        if (!options.saveCookies) record.cookieJarPath = null;
+        appendAccount(options.out, record);
+        results.push({ ok: true, email: record.email, ownInvite: record.ownInvite?.code ?? null });
+        console.log(`${prefix}[done] ${record.email} -> saved to ${options.out}`);
+      } catch (error) {
+        results.push({ ok: false, error: error.message });
+        console.error(`${prefix}[fail] ${error.message}`);
+      } finally {
+        if (!options.saveCookies) rmSync(cookieJarPath, { force: true });
+      }
+    },
+  });
 
   const okCount = results.filter((r) => r.ok).length;
   console.log(`\nSummary: ${okCount}/${options.count} succeeded.`);

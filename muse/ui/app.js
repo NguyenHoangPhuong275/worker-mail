@@ -276,8 +276,11 @@ async function refreshStatus() {
 
   const mailPill = $("mail-pill");
   if (body.workerMail?.ok) {
-    mailPill.className = "status-pill is-ok";
-    $("mail-status-text").textContent = `Worker Mail: OK · ${body.workerMail.domainCount} domain`;
+    const dead = body.workerMail.deadDomains || [];
+    mailPill.className = dead.length ? "status-pill is-warn" : "status-pill is-ok";
+    $("mail-status-text").textContent = dead.length
+      ? `Worker Mail: ${body.workerMail.domainCount}/${body.workerMail.totalDomains} domain (lọc ${dead.length} lỗi: ${dead.map((d) => d.domain).join(", ")})`
+      : `Worker Mail: OK · ${body.workerMail.domainCount} domain`;
   } else {
     mailPill.className = "status-pill is-err";
     $("mail-status-text").textContent = "Worker Mail: Mất kết nối";
@@ -355,6 +358,7 @@ $("run-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const payload = {
     count: Number($("input-count").value || 1),
+    concurrency: Number($("input-concurrency").value || 1),
     region: $("input-region").value,
     inviteCode: $("input-invite").value.trim(),
     proxy: $("input-proxy").value.trim(),
