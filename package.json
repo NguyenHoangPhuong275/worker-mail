@@ -10,7 +10,9 @@
     "vendor:sync": "node scripts/sync-vendor.mjs",
     "test:mail": "python tests/mailbox-e2e.py",
     "test:live": "node tests/realtime-e2e.mjs",
-    "types": "wrangler types"
+    "types": "wrangler types",
+    "muse": "node muse/cli.mjs",
+    "muse:ui": "node muse/server.mjs"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261107.1",

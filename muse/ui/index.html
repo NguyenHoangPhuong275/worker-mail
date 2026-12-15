@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Muse × Worker Mail — Quản lý tài khoản</title>
+<link rel="stylesheet" href="/assets/app.css">
+<script type="module" src="/assets/app.js"></script>
+</head>
+<body>
+<header class="topbar">
+  <div class="container topbar-inner">
+    <div class="brand-group">
+      <span class="brand-mark" aria-hidden="true">M</span>
+      <div>
+        <strong class="brand-title">Muse × Worker Mail</strong>
+        <span class="brand-sub">Bảng điều khiển tạo &amp; kích hoạt tài khoản</span>
+      </div>
+    </div>
+    <div class="status-cluster">
+      <div class="status-pill" id="mail-pill">
+        <i class="dot"></i>
+        <span id="mail-status-text">Đang kiểm tra Worker Mail…</span>
+        <a id="mail-open-link" class="pill-link" href="http://127.0.0.1:8787" target="_blank" rel="noreferrer">Mở hộp thư</a>
+      </div>
+      <div class="status-pill" id="proxy-pill">
+        <i class="dot"></i>
+        <span id="proxy-status-text">Proxy chưa kiểm tra</span>
+        <button class="pill-action" id="check-proxy-btn" type="button">Kiểm tra Proxy</button>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main class="container main-stack">
+  <section class="kpi-strip" aria-label="Tổng quan tài khoản">
+    <div class="kpi-cell">
+      <span class="kpi-label">Tổng tài khoản</span>
+      <strong class="kpi-value" id="stat-total">0</strong>
+    </div>
+    <div class="kpi-cell">
+      <span class="kpi-label">Đã kích hoạt VM</span>
+      <strong class="kpi-value is-ok" id="stat-activated">0</strong>
+    </div>
+    <div class="kpi-cell">
+      <span class="kpi-label">Đã nhập mã mời</span>
+      <strong class="kpi-value is-blue" id="stat-redeemed">0</strong>
+    </div>
+    <div class="kpi-cell">
+      <span class="kpi-label">Có mã mời riêng</span>
+      <strong class="kpi-value" id="stat-own-invite">0</strong>
+    </div>
+  </section>
+
+  <section class="workspace-grid">
+    <form class="panel launcher-panel" id="run-form">
+      <div class="panel-head">
+        <div>
+          <h2>Chạy tạo tài khoản</h2>
+          <p>Lấy email &amp; OTP tự động từ Worker Mail, kích hoạt Muse qua proxy.</p>
+        </div>
+      </div>
+      <div class="form-grid">
+        <label class="field">
+          <span>Số lượng</span>
+          <input id="input-count" type="number" min="1" max="50" value="1" required>
+        </label>
+        <label class="field">
+          <span>Region</span>
+          <select id="input-region">
+            <option value="JP" selected>JP (Nhật Bản)</option>
+            <option value="US">US (Hoa Kỳ)</option>
+          </select>
+        </label>
+        <label class="field field-wide">
+          <span>Mã mời cần nhập (tùy chọn)</span>
+          <input id="input-invite" type="text" maxlength="24" placeholder="Ví dụ: 65ORSA" value="65ORSA">
+        </label>
+        <label class="field field-wide">
+          <span>HTTP Proxy (để trống nếu chạy trực tiếp)</span>
+          <input id="input-proxy" type="text" value="http://127.0.0.1:60000" placeholder="http://127.0.0.1:60000">
+        </label>
+      </div>
+      <div class="checkbox-row">
+        <label class="checkbox-label">
+          <input id="input-own-invite" type="checkbox" checked>
+          <span>Kích hoạt mã mời riêng sau khi tạo</span>
+        </label>
+        <label class="checkbox-label">
+          <input id="input-save-cookies" type="checkbox" checked>
+          <span>Lưu cookie phiên để thao tác lại</span>
+        </label>
+      </div>
+      <div class="launcher-actions">
+        <button class="btn btn-primary" id="start-btn" type="submit">Bắt đầu chạy</button>
+        <button class="btn btn-danger" id="stop-btn" type="button" disabled>Dừng sau tài khoản này</button>
+      </div>
+    </form>
+
+    <section class="panel pipeline-panel" aria-labelledby="pipeline-title">
+      <div class="panel-head">
+        <div>
+          <h2 id="pipeline-title">Tiến trình trực tiếp</h2>
+          <p id="job-subtitle">Sẵn sàng nhận lệnh chạy mới.</p>
+        </div>
+        <span class="job-badge" id="job-badge">Nhàn rỗi</span>
+      </div>
+      <ol class="stepper" id="stepper" aria-label="Các bước thực thi"></ol>
+      <div class="log-box" id="log-box" role="log" aria-live="polite"></div>
+    </section>
+  </section>
+
+  <section class="panel inventory-panel" aria-labelledby="inventory-title">
+    <div class="panel-head inventory-head">
+      <div>
+        <h2 id="inventory-title">Danh sách tài khoản đã tạo</h2>
+        <p>Theo dõi trạng thái VM, mã mời đã nhập, mã mời riêng và thao tác trực tiếp trên từng cookie phiên.</p>
+      </div>
+      <div class="toolbar">
+        <input class="search-input" id="search-input" type="search" placeholder="Tìm email, mã mời, ID…">
+        <select class="filter-select" id="filter-select" aria-label="Lọc trạng thái">
+          <option value="all">Tất cả</option>
+          <option value="activated">Đã kích hoạt VM</option>
+          <option value="redeemed">Đã nhập mã mời</option>
+          <option value="unredeemed">Chưa nhập mã mời</option>
+        </select>
+        <a class="btn btn-secondary" href="/api/muse/accounts/export?format=csv">Xuất CSV</a>
+        <a class="btn btn-secondary" href="/api/muse/accounts/export?format=jsonl">Xuất JSONL</a>
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table class="accounts-table">
+        <thead>
+          <tr>
+            <th>Tài khoản / Email</th>
+            <th>OTP &amp; ID</th>
+            <th>Trạng thái &amp; VM</th>
+            <th>Mã mời đã nhập</th>
+            <th>Mã mời riêng</th>
+            <th>Thao tác</th>
+          </tr>
+        </thead>
+        <tbody id="accounts-tbody"></tbody>
+      </table>
+      <div class="empty-table" id="empty-accounts" hidden>Chưa có tài khoản nào trong danh sách.</div>
+    </div>
+  </section>
+</main>
+
+<dialog id="detail-dialog" aria-labelledby="detail-title">
+  <div class="dialog-head">
+    <h3 id="detail-title">Chi tiết tài khoản</h3>
+    <button class="close-btn" id="detail-close" type="button" aria-label="Đóng">×</button>
+  </div>
+  <pre class="detail-json" id="detail-json"></pre>
+</dialog>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
