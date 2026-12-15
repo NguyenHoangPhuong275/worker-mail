@@ -1,5 +1,73 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { writeFileAtomic } from "./store.mjs";
+
+function matchesHost(cookie, host) {
+  return cookie.includeSubdomains
+    ? host === cookie.domain || host.endsWith(`.${cookie.domain}`)
+    : host === cookie.domain;
+}
+
+function matchesPath(cookie, path) {
+  if (path === cookie.path) return true;
+  const prefix = cookie.path.endsWith("/") ? cookie.path : `${cookie.path}/`;
+  return path.startsWith(prefix);
+}
+
+function parseSetCookieWithHost(raw, host, nowSec) {
+  const parts = String(raw).split(";").map((p) => p.trim()).filter(Boolean);
+  if (!parts.length) return null;
+  const eq = parts[0].indexOf("=");
+  if (eq <= 0) return null;
+
+  const name = parts[0].slice(0, eq).trim();
+  const value = parts[0].slice(eq + 1);
+  let domain = host;
+  let includeSubdomains = false;
+  let path = "/";
+  let secure = false;
+  let httpOnly = false;
+  let expiresAt = 0;
+  let maxAge = null;
+
+  for (let i = 1; i < parts.length; i++) {
+    const attr = parts[i];
+    const sep = attr.indexOf("=");
+    const key = (sep >= 0 ? attr.slice(0, sep) : attr).trim().toLowerCase();
+    const val = sep >= 0 ? attr.slice(sep + 1).trim() : "";
+
+    if (key === "domain" && val) {
+      const clean = val.replace(/^\.+/, "").toLowerCase();
+      if (host === clean || host.endsWith(`.${clean}`)) {
+        domain = clean;
+        includeSubdomains = true;
+      }
+    } else if (key === "path" && val.startsWith("/")) {
+      path = val;
+    } else if (key === "secure") {
+      secure = true;
+    } else if (key === "httponly") {
+      httpOnly = true;
+    } else if (key === "max-age") {
+      const secs = Number(val);
+      if (Number.isFinite(secs)) maxAge = secs;
+    } else if (key === "expires" && val) {
+      const ts = Date.parse(val);
+      if (Number.isFinite(ts)) expiresAt = Math.max(1, Math.floor(ts / 1000));
+    }
+  }
+
+  if (name.startsWith("__Host-")) {
+    domain = host;
+    includeSubdomains = false;
+    path = "/";
+    secure = true;
+  }
+
+  if (maxAge !== null) {
+    expiresAt = maxAge <= 0 ? 1 : nowSec + maxAge;
+  }
+  return { domain, includeSubdomains, path, secure, httpOnly, expiresAt, name, value };
+}
 
 /** Stores RFC 6265 cookies in memory with Netscape cookie-file import/export. */
 export class CookieJar {
@@ -8,69 +76,26 @@ export class CookieJar {
   }
 
   static parseSetCookie(raw, requestUrl) {
-    const parts = String(raw).split(";").map((p) => p.trim()).filter(Boolean);
-    if (!parts.length) return null;
-    const eq = parts[0].indexOf("=");
-    if (eq <= 0) return null;
-    const name = parts[0].slice(0, eq).trim();
-    const value = parts[0].slice(eq + 1);
-    const url = new URL(requestUrl);
-    const host = url.hostname.toLowerCase();
+    const host = new URL(requestUrl).hostname.toLowerCase();
+    return parseSetCookieWithHost(raw, host, Math.floor(Date.now() / 1000));
+  }
 
-    let domain = host;
-    let includeSubdomains = false;
-    let path = "/";
-    let secure = false;
-    let httpOnly = false;
-    let expiresAt = 0;
-    let maxAge = null;
-
-    for (let i = 1; i < parts.length; i++) {
-      const attr = parts[i];
-      const sep = attr.indexOf("=");
-      const key = (sep >= 0 ? attr.slice(0, sep) : attr).trim().toLowerCase();
-      const val = sep >= 0 ? attr.slice(sep + 1).trim() : "";
-      if (key === "domain" && val) {
-        const clean = val.replace(/^\.+/, "").toLowerCase();
-        if (host === clean || host.endsWith(`.${clean}`)) {
-          domain = clean;
-          includeSubdomains = true;
-        }
-      } else if (key === "path" && val.startsWith("/")) {
-        path = val;
-      } else if (key === "secure") {
-        secure = true;
-      } else if (key === "httponly") {
-        httpOnly = true;
-      } else if (key === "max-age") {
-        const secs = Number(val);
-        if (Number.isFinite(secs)) maxAge = secs;
-      } else if (key === "expires" && val) {
-        const ts = Date.parse(val);
-        if (Number.isFinite(ts)) expiresAt = Math.floor(ts / 1000);
+  pruneExpired(nowSec = Math.floor(Date.now() / 1000)) {
+    for (const [key, cookie] of this.cookies.entries()) {
+      if (cookie.expiresAt > 0 && cookie.expiresAt <= nowSec) {
+        this.cookies.delete(key);
       }
     }
-
-    if (name.startsWith("__Host-")) {
-      domain = host;
-      includeSubdomains = false;
-      path = "/";
-      secure = true;
-    }
-
-    const nowSec = Math.floor(Date.now() / 1000);
-    if (maxAge !== null) {
-      expiresAt = maxAge <= 0 ? 1 : nowSec + maxAge;
-    }
-    return { domain, includeSubdomains, path, secure, httpOnly, expiresAt, name, value };
   }
 
   applySetCookies(requestUrl, setCookieHeaders) {
     if (!setCookieHeaders) return;
     const list = Array.isArray(setCookieHeaders) ? setCookieHeaders : [setCookieHeaders];
+    const host = new URL(requestUrl).hostname.toLowerCase();
     const nowSec = Math.floor(Date.now() / 1000);
+
     for (const raw of list) {
-      const parsed = CookieJar.parseSetCookie(raw, requestUrl);
+      const parsed = parseSetCookieWithHost(raw, host, nowSec);
       if (!parsed) continue;
       const key = `${parsed.domain}|${parsed.path}|${parsed.name}`;
       if (parsed.expiresAt > 0 && parsed.expiresAt <= nowSec) {
@@ -95,10 +120,7 @@ export class CookieJar {
         continue;
       }
       if (c.secure && !isHttps) continue;
-      const hostMatch = c.includeSubdomains ? (host === c.domain || host.endsWith(`.${c.domain}`)) : host === c.domain;
-      if (!hostMatch) continue;
-      const pathMatch = path === c.path || path.startsWith(c.path.endsWith("/") ? c.path : `${c.path}/`);
-      if (!pathMatch) continue;
+      if (!matchesHost(c, host) || !matchesPath(c, path)) continue;
       matched.push(c);
     }
 
@@ -107,6 +129,7 @@ export class CookieJar {
   }
 
   toNetscape() {
+    this.pruneExpired();
     const lines = ["# Netscape HTTP Cookie File", "# Generated by muse/cookie-jar.mjs", ""];
     for (const c of this.cookies.values()) {
       const domainField = `${c.httpOnly ? "#HttpOnly_" : ""}${c.includeSubdomains ? "." : ""}${c.domain}`;
@@ -114,7 +137,7 @@ export class CookieJar {
       const secFlag = c.secure ? "TRUE" : "FALSE";
       lines.push([domainField, subFlag, c.path, secFlag, String(c.expiresAt || 0), c.name, c.value].join("\t"));
     }
-    return lines.join("\n") + "\n";
+    return `${lines.join("\n")}\n`;
   }
 
   static fromNetscape(content) {
@@ -148,8 +171,9 @@ export class CookieJar {
   }
 
   saveFile(filePath) {
-    if (!filePath || this.cookies.size === 0) return;
-    mkdirSync(dirname(filePath), { recursive: true });
-    writeFileSync(filePath, this.toNetscape(), "utf8");
+    if (!filePath) return;
+    this.pruneExpired();
+    if (this.cookies.size === 0) return;
+    writeFileAtomic(filePath, this.toNetscape());
   }
 }

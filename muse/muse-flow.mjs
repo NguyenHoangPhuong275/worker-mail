@@ -1,5 +1,13 @@
 import crypto from "node:crypto";
 
+const MUSE_ORIGIN = "https://muse.ai";
+const SETUP_REFERER = `${MUSE_ORIGIN}/?activation_view=setup`;
+const HTML_NAV_OPTS = Object.freeze({
+  accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+  secFetchDest: "document",
+  secFetchMode: "navigate",
+});
+
 const DEFAULT_TOS_TEXT =
   "次に進むことで、Muse利用規約およびMetaのAI利用規約に同意するものとします。これには利用者の権利と責任に関する重要な情報が含まれています。プライバシーに関するMuseのアプローチについて、詳しくはMuseプライバシーポリシーをご覧ください。";
 
@@ -47,15 +55,13 @@ export function extractAccessStatus(html) {
 /** Starts Muse native auth flow and returns CSRF token + correlated headers. */
 export async function startAuthFlow(httpClient, signal) {
   const waterfallId = crypto.randomUUID();
-  const consent = await httpClient.request("GET", "https://muse.ai/api/consent/status", {
-    referer: "https://muse.ai/?aymh_complete=1",
-    signal,
-  });
+  const referer = `${MUSE_ORIGIN}/?aymh_complete=1`;
+  const consent = await httpClient.request("GET", `${MUSE_ORIGIN}/api/consent/status`, { referer, signal });
   if (consent.status !== 200) throw new Error(`consent/status failed (${consent.status})`);
 
-  const restart = await httpClient.request("POST", "https://muse.ai/api/auth/native/restart", {
+  const restart = await httpClient.request("POST", `${MUSE_ORIGIN}/api/auth/native/restart`, {
     body: {},
-    referer: "https://muse.ai/?aymh_complete=1",
+    referer,
     headers: { "X-Hatch-Waterfall-Id": waterfallId },
     signal,
   });
@@ -75,7 +81,7 @@ export async function startAuthFlow(httpClient, signal) {
 /** Requests email OTP, waits via worker-mail live/poll, and confirms OTP code. */
 export async function requestAndConfirmOtp(httpClient, mailClient, { email, region, authHeaders, otpTimeoutMs, signal, sleepImpl, log, step }) {
   step("send_otp", "running");
-  const sendOtp = await httpClient.request("POST", "https://muse.ai/api/auth/native/send-otp", {
+  const sendOtp = await httpClient.request("POST", `${MUSE_ORIGIN}/api/auth/native/send-otp`, {
     body: { contact_point: email, region },
     headers: authHeaders,
     signal,
@@ -83,7 +89,7 @@ export async function requestAndConfirmOtp(httpClient, mailClient, { email, regi
   if (sendOtp.status !== 201 && sendOtp.status !== 200) {
     throw new Error(`native/send-otp failed (${sendOtp.status}): ${sendOtp.text.slice(0, 200)}`);
   }
-  log(`[3] OTP requested, listening on worker-mail...`);
+  log("[3] OTP requested, listening on worker-mail...");
   step("send_otp", "done");
 
   step("wait_otp", "running");
@@ -92,7 +98,7 @@ export async function requestAndConfirmOtp(httpClient, mailClient, { email, regi
   step("wait_otp", "done", mailResult.otp);
 
   step("register", "running");
-  const confirmOtp = await httpClient.request("POST", "https://muse.ai/api/auth/native/confirm-otp", {
+  const confirmOtp = await httpClient.request("POST", `${MUSE_ORIGIN}/api/auth/native/confirm-otp`, {
     body: {
       otp_code: mailResult.otp,
       remember_device: true,
@@ -115,7 +121,7 @@ export async function requestAndConfirmOtp(httpClient, mailClient, { email, regi
 /** Completes registration profile and saves one-tap account state. */
 export async function completeRegistration(httpClient, { authHeaders, tosVersion, signal, log }) {
   const profile = randomProfile();
-  const regComplete = await httpClient.request("POST", "https://muse.ai/api/auth/native/register-completion", {
+  const regComplete = await httpClient.request("POST", `${MUSE_ORIGIN}/api/auth/native/register-completion`, {
     body: {
       date_of_birth: profile.dob,
       first_name: profile.first,
@@ -131,8 +137,8 @@ export async function completeRegistration(httpClient, { authHeaders, tosVersion
   }
   const frlAccountId = regComplete.json?.auth_meta_session?.frl_account_id ?? null;
   log(`[5] Registered: frl_account_id=${frlAccountId} (${profile.first} ${profile.last})`);
-  await httpClient.request("POST", "https://muse.ai/api/auth/save-account", {
-    referer: "https://muse.ai/access/disclosure",
+  await httpClient.request("POST", `${MUSE_ORIGIN}/api/auth/save-account`, {
+    referer: `${MUSE_ORIGIN}/access/disclosure`,
     signal,
   });
   return { profile, frlAccountId };
@@ -140,8 +146,8 @@ export async function completeRegistration(httpClient, { authHeaders, tosVersion
 
 /** Accepts ROW disclosure TOS; inspects /access only on 403 to detect geo-gating without extra SSR fetches. */
 export async function acceptDisclosureTos(httpClient, { signal, log }) {
-  const acceptTos = await httpClient.request("POST", "https://muse.ai/api/hatch/accept-tos", {
-    referer: "https://muse.ai/access/disclosure",
+  const acceptTos = await httpClient.request("POST", `${MUSE_ORIGIN}/api/hatch/accept-tos`, {
+    referer: `${MUSE_ORIGIN}/access/disclosure`,
     signal,
     body: {
       saw_meta_ai_tos: false,
@@ -153,11 +159,9 @@ export async function acceptDisclosureTos(httpClient, { signal, log }) {
     },
   });
   if (acceptTos.status === 403) {
-    const accessPage = await httpClient.request("GET", "https://muse.ai/access", {
-      referer: "https://muse.ai/",
-      accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-      secFetchDest: "document",
-      secFetchMode: "navigate",
+    const accessPage = await httpClient.request("GET", `${MUSE_ORIGIN}/access`, {
+      ...HTML_NAV_OPTS,
+      referer: `${MUSE_ORIGIN}/`,
       signal,
     });
     if (extractAccessStatus(accessPage.text)?.status?.isGeoGated) {
@@ -167,26 +171,19 @@ export async function acceptDisclosureTos(httpClient, { signal, log }) {
   if (acceptTos.status !== 200 || !acceptTos.json?.success) {
     throw new Error(`accept-tos failed (${acceptTos.status}): ${acceptTos.text.slice(0, 200)}`);
   }
-  log(`[6] Accepted disclosure TOS`);
+  log("[6] Accepted disclosure TOS");
 }
 
 /** Provisions Muse VM via setup view, fetches session, and wakes/mints VM token in parallel. */
 export async function provisionAndWakeVm(httpClient, { signal, log }) {
-  // Loading /?activation_view=setup triggers VM assignment before invite-code/redeem works reliably.
   const [, setupPage] = await Promise.all([
-    httpClient.request("POST", "https://muse.ai/api/hatch/stateful-sharing", { referer: "https://muse.ai/", signal }),
-    httpClient.request("GET", "https://muse.ai/?activation_view=setup", {
-      referer: "https://muse.ai/access/disclosure",
-      accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-      secFetchDest: "document",
-      secFetchMode: "navigate",
-      signal,
-    }),
+    httpClient.request("POST", `${MUSE_ORIGIN}/api/hatch/stateful-sharing`, { referer: `${MUSE_ORIGIN}/`, signal }),
+    httpClient.request("GET", SETUP_REFERER, { ...HTML_NAV_OPTS, referer: `${MUSE_ORIGIN}/access/disclosure`, signal }),
   ]);
   if (setupPage.status !== 200) throw new Error(`setup page failed (${setupPage.status})`);
 
-  const session = await httpClient.request("GET", "https://muse.ai/api/session?vm_state=live", {
-    referer: "https://muse.ai/?activation_view=setup",
+  const session = await httpClient.request("GET", `${MUSE_ORIGIN}/api/session?vm_state=live`, {
+    referer: SETUP_REFERER,
     signal,
   });
   const vmId = session.json?.vm_id ?? null;
@@ -196,8 +193,8 @@ export async function provisionAndWakeVm(httpClient, { signal, log }) {
 
   if (vmId) {
     const [wake, token] = await Promise.all([
-      httpClient.request("POST", "https://muse.ai/api/hatch/vm/wake", {
-        referer: "https://muse.ai/?activation_view=setup",
+      httpClient.request("POST", `${MUSE_ORIGIN}/api/hatch/vm/wake`, {
+        referer: SETUP_REFERER,
         signal,
         body: {
           vm_id: vmId,
@@ -208,8 +205,8 @@ export async function provisionAndWakeVm(httpClient, { signal, log }) {
           away_ms: 0,
         },
       }),
-      httpClient.request("POST", "https://muse.ai/api/hatch/token", {
-        referer: "https://muse.ai/?activation_view=setup",
+      httpClient.request("POST", `${MUSE_ORIGIN}/api/hatch/token`, {
+        referer: SETUP_REFERER,
         signal,
         body: { vmAddress: endpointUrl, vmName: vmId, force_refresh: true },
       }),
@@ -224,8 +221,8 @@ export async function provisionAndWakeVm(httpClient, { signal, log }) {
 
 /** Redeems an invite code on an authenticated Muse session. */
 export async function redeemInviteCode({ httpClient, inviteCode, signal }) {
-  const redeem = await httpClient.request("POST", "https://muse.ai/api/hatch/invite-code/redeem", {
-    referer: "https://muse.ai/?activation_view=setup",
+  const redeem = await httpClient.request("POST", `${MUSE_ORIGIN}/api/hatch/invite-code/redeem`, {
+    referer: SETUP_REFERER,
     signal,
     body: { code: inviteCode, supportsRedemptionStatus: true },
   });
@@ -234,8 +231,8 @@ export async function redeemInviteCode({ httpClient, inviteCode, signal }) {
 
 /** Activates and fetches the account's own referral invite code. */
 export async function activateOwnInviteCode({ httpClient, signal }) {
-  const postInvite = await httpClient.request("POST", "https://muse.ai/api/hatch/invite", {
-    referer: "https://muse.ai/?activation_view=setup",
+  const postInvite = await httpClient.request("POST", `${MUSE_ORIGIN}/api/hatch/invite`, {
+    referer: SETUP_REFERER,
     signal,
   });
   if (postInvite.status !== 200 || !postInvite.json?.code) {
@@ -284,17 +281,11 @@ export async function processInvites(httpClient, { inviteCode, activateOwnInvite
 /** Checks final auth, invite redemption state, and optionally full home SSR status. */
 export async function fetchAccountVerification({ httpClient, skipHomePage = false, signal }) {
   const [authCheck, inviteState, homePage] = await Promise.all([
-    httpClient.request("POST", "https://muse.ai/api/auth/check", { referer: "https://muse.ai/?activation_view=setup", signal }),
-    httpClient.request("GET", "https://muse.ai/api/hatch/invite", { referer: "https://muse.ai/?activation_view=setup", signal }),
+    httpClient.request("POST", `${MUSE_ORIGIN}/api/auth/check`, { referer: SETUP_REFERER, signal }),
+    httpClient.request("GET", `${MUSE_ORIGIN}/api/hatch/invite`, { referer: SETUP_REFERER, signal }),
     skipHomePage
       ? Promise.resolve(null)
-      : httpClient.request("GET", "https://muse.ai/", {
-          referer: "https://muse.ai/?activation_view=setup",
-          accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-          secFetchDest: "document",
-          secFetchMode: "navigate",
-          signal,
-        }),
+      : httpClient.request("GET", `${MUSE_ORIGIN}/`, { ...HTML_NAV_OPTS, referer: SETUP_REFERER, signal }),
   ]);
   const validated = authCheck.json?.outcome === "validated";
   const extracted = homePage ? extractAccessStatus(homePage.text) : null;

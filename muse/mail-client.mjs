@@ -8,36 +8,68 @@ import { generateAddress } from "../public/assets/address-generator.js";
 const DEFAULT_ENV_PATH = fileURLToPath(new URL("../.env", import.meta.url));
 const DEFAULT_MAIL_URL = "http://127.0.0.1:8787";
 
+const OTP_CONTEXT_RE = /(?:認証コード|verification\s*code|confirmation\s*code|security\s*code|mã\s*xác\s*(?:nhận|thực)|code)\D{0,24}(\d{6,8})\b/i;
+const OTP_BARE_RE = /\b(\d{6,8})\b/;
+
+const HTML_ENTITIES = {
+  nbsp: " ",
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+};
+
 function createMxResolver() {
-  const resolver = new dns.Resolver();
+  const resolver = new dns.Resolver({ timeout: 3000, tries: 2 });
   resolver.setServers(["8.8.8.8", "1.1.1.1"]);
   return (domain) => resolver.resolveMx(domain);
 }
 
-/** Filters domains by DNS MX records; returns healthy list and dead entries with error codes. */
+function htmlToPlainText(html) {
+  return String(html || "")
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, num) => String.fromCodePoint(Number(num)))
+    .replace(/&(nbsp|amp|lt|gt|quot|apos);/gi, (_, name) => HTML_ENTITIES[name.toLowerCase()] ?? " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Filters domains by DNS MX records in deterministic order; returns healthy list and dead entries with error codes. */
 export async function checkDomainsMx(domains, { resolveMxImpl = createMxResolver(), concurrency = 12 } = {}) {
   const unique = [...new Set(domains.map((d) => String(d).trim().toLowerCase()).filter(Boolean))];
   if (!resolveMxImpl || !unique.length) {
     return { healthy: unique, dead: [] };
   }
-  const healthy = [];
-  const dead = [];
+
+  const outcomes = new Array(unique.length);
   let cursor = 0;
 
   async function worker() {
     while (cursor < unique.length) {
-      const domain = unique[cursor++];
+      const idx = cursor++;
+      const domain = unique[idx];
       try {
         const mx = await resolveMxImpl(domain);
-        if (Array.isArray(mx) && mx.length > 0) healthy.push(domain);
-        else dead.push({ domain, reason: "EMPTY_MX" });
+        outcomes[idx] = Array.isArray(mx) && mx.length > 0
+          ? { ok: true, domain }
+          : { ok: false, domain, reason: "EMPTY_MX" };
       } catch (err) {
-        dead.push({ domain, reason: err?.code || err?.message || "DNS_ERROR" });
+        outcomes[idx] = { ok: false, domain, reason: err?.code || err?.message || "DNS_ERROR" };
       }
     }
   }
 
   await Promise.all(Array.from({ length: Math.min(concurrency, unique.length) }, () => worker()));
+
+  const healthy = [];
+  const dead = [];
+  for (const item of outcomes) {
+    if (item.ok) healthy.push(item.domain);
+    else dead.push({ domain: item.domain, reason: item.reason });
+  }
   return { healthy, dead };
 }
 
@@ -51,7 +83,7 @@ export function loadWorkerMailConfig({ envPath = DEFAULT_ENV_PATH, mailUrl, auth
   return { baseUrl, authToken: token };
 }
 
-/** Extracts a 6-digit verification code from a worker-mail message payload. */
+/** Extracts a 6-to-8-digit verification code from a worker-mail message payload. */
 export function extractOtpFromMail(mail) {
   if (!mail) return null;
   if (mail.verification?.status === "detected" && mail.verification.code) {
@@ -60,19 +92,9 @@ export function extractOtpFromMail(mail) {
   if (mail.otp) {
     return { code: String(mail.otp), source: "worker-mail:otp" };
   }
-  const plain = (mail.text || "").trim()
-    ? mail.text
-    : (mail.html || "")
-        .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, " ")
-        .replace(/<[^>]+>/g, " ")
-        .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
-        .replace(/&nbsp;/gi, " ")
-        .replace(/\s+/g, " ")
-        .trim();
+  const plain = (mail.text || "").trim() ? mail.text : htmlToPlainText(mail.html);
   if (!plain) return null;
-  const match =
-    plain.match(/(?:認証コード|verification\s*code|confirmation\s*code|security\s*code|mã\s*xác\s*(?:nhận|thực)|code)\D{0,24}(\d{6})\b/i) ||
-    plain.match(/\b(\d{6})\b/);
+  const match = plain.match(OTP_CONTEXT_RE) || plain.match(OTP_BARE_RE);
   return match ? { code: match[1], source: "html-fallback" } : null;
 }
 
@@ -86,12 +108,13 @@ export function createWorkerMailClient({
   domainCacheTtlMs = 300_000,
 } = {}) {
   const root = baseUrl.replace(/\/+$/, "");
+  const authHeaders = authToken ? { Authorization: `Bearer ${authToken}` } : {};
   let cachedHealth = null;
   let cachedAt = 0;
+  let inFlightHealth = null;
 
   async function getJson(path, signal) {
-    const headers = authToken ? { Authorization: `Bearer ${authToken}` } : {};
-    const response = await fetchImpl(`${root}${path}`, { headers, signal });
+    const response = await fetchImpl(`${root}${path}`, { headers: authHeaders, signal });
     const text = await response.text();
     let json = null;
     try { json = JSON.parse(text); } catch {}
@@ -102,16 +125,27 @@ export function createWorkerMailClient({
     if (!forceRefresh && cachedHealth && Date.now() - cachedAt < domainCacheTtlMs) {
       return cachedHealth;
     }
-    const res = await getJson("/api/console");
-    if (res.status !== 200 || !Array.isArray(res.json?.domains) || !res.json.domains.length) {
-      throw new Error(`worker-mail /api/console failed (${res.status}): ${res.text.slice(0, 200)}`);
+    if (!forceRefresh && inFlightHealth) return inFlightHealth;
+
+    const task = (async () => {
+      const res = await getJson("/api/console");
+      if (res.status !== 200 || !Array.isArray(res.json?.domains) || !res.json.domains.length) {
+        throw new Error(`worker-mail /api/console failed (${res.status}): ${res.text.slice(0, 200)}`);
+      }
+      const rawDomains = res.json.domains;
+      const { healthy, dead } = await checkDomainsMx(rawDomains, { resolveMxImpl });
+      const active = healthy.length ? healthy : rawDomains;
+      cachedHealth = { total: rawDomains.length, healthy: active, dead };
+      cachedAt = Date.now();
+      return cachedHealth;
+    })();
+
+    inFlightHealth = task;
+    try {
+      return await task;
+    } finally {
+      if (inFlightHealth === task) inFlightHealth = null;
     }
-    const rawDomains = res.json.domains;
-    const { healthy, dead } = await checkDomainsMx(rawDomains, { resolveMxImpl });
-    const active = healthy.length ? healthy : rawDomains;
-    cachedHealth = { total: rawDomains.length, healthy: active, dead };
-    cachedAt = Date.now();
-    return cachedHealth;
   }
 
   async function getDomains(forceRefresh = false) {
@@ -137,9 +171,13 @@ export function createWorkerMailClient({
   async function waitForOtp(email, {
     timeoutMs = 60_000,
     pollIntervalMs = 2500,
+    excludeIds,
+    minReceivedAt = 0,
     signal,
   } = {}) {
     const encoded = encodeURIComponent(email);
+    const excluded = excludeIds ? new Set(excludeIds) : null;
+    const checkedIds = new Set();
     let settled = false;
     let ws = null;
     let pollTimer = null;
@@ -169,20 +207,39 @@ export function createWorkerMailClient({
 
       deadlineTimer = setTimeout(() => fail(new Error(`Timed out waiting for OTP email in worker-mail for ${email}`)), timeoutMs);
 
+      function isEligible(mail) {
+        if (!mail) return false;
+        if (mail.id && excluded?.has(mail.id)) return false;
+        if (minReceivedAt && mail.receivedAt) {
+          const ts = Date.parse(mail.receivedAt);
+          if (Number.isFinite(ts) && ts < minReceivedAt) return false;
+        }
+        return true;
+      }
+
       async function inspectCandidate(mail) {
-        if (!mail || settled) return;
+        if (settled || !isEligible(mail)) return false;
+        if (mail.id) {
+          if (checkedIds.has(mail.id)) return false;
+          checkedIds.add(mail.id);
+        }
         try {
           const hit = await resolveMailOtp(mail, encoded, signal);
-          if (hit) done(hit);
-        } catch {}
+          if (hit) {
+            done(hit);
+            return true;
+          }
+        } catch {
+          if (mail.id) checkedIds.delete(mail.id);
+        }
+        return false;
       }
 
       if (WebSocketImpl) {
         try {
           const wsUrl = new URL(`/api/mail/live?to=${encoded}`, root);
           wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:";
-          const headers = authToken ? { Authorization: `Bearer ${authToken}` } : {};
-          ws = new WebSocketImpl(wsUrl.toString(), { headers });
+          ws = new WebSocketImpl(wsUrl.toString(), { headers: authHeaders });
           ws.on("message", (bytes) => {
             if (settled) return;
             try {
@@ -199,9 +256,13 @@ export function createWorkerMailClient({
         while (!settled) {
           try {
             const msgRes = await getJson(`/api/mail/messages?to=${encoded}`, signal);
-            if (msgRes.status === 200 && msgRes.json?.data) {
-              const hit = await resolveMailOtp(msgRes.json.data, encoded, signal);
-              if (hit) return done(hit);
+            if (msgRes.status === 200) {
+              const list = Array.isArray(msgRes.json?.messages)
+                ? msgRes.json.messages
+                : (msgRes.json?.data ? [msgRes.json.data] : []);
+              for (const candidate of list) {
+                if (await inspectCandidate(candidate)) return;
+              }
             }
           } catch {}
           if (settled) break;

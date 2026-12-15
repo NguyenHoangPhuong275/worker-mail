@@ -1,7 +1,6 @@
 import http from "node:http";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
-import { dirname, extname, join, resolve } from "node:path";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createWorkerMailClient, loadWorkerMailConfig } from "./mail-client.mjs";
 import { createMuseHttpClient } from "./http-client.mjs";
@@ -13,19 +12,15 @@ import {
   runConcurrentBatch,
   runMuseAccount,
 } from "./muse-flow.mjs";
-import { accountsToCsv, appendAccount, readAccounts, updateAccount } from "./store.mjs";
+import { DEFAULT_MUSE_PATHS, runManagedAccount } from "./runner.mjs";
+import { accountsToCsv, createAccountStore, summarizeAccounts } from "./store.mjs";
 
-const MUSE_DIR = dirname(fileURLToPath(import.meta.url));
-const DEFAULT_UI_DIR = join(MUSE_DIR, "ui");
-const DEFAULT_ACCOUNTS_FILE = join(MUSE_DIR, "output", "accounts.jsonl");
-const DEFAULT_COOKIES_DIR = join(MUSE_DIR, "output", "cookies");
-
-const MIME_TYPES = {
+const MIME_TYPES = Object.freeze({
   ".html": "text/html; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
   ".json": "application/json; charset=utf-8",
-};
+});
 
 function sendJson(res, status, payload) {
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
@@ -43,18 +38,6 @@ async function readJsonBody(req, limit = 65536) {
   }
   const raw = Buffer.concat(chunks).toString("utf8").trim();
   return raw ? JSON.parse(raw) : {};
-}
-
-function summarizeAccounts(accounts) {
-  let activated = 0;
-  let redeemed = 0;
-  let withOwnInvite = 0;
-  for (const row of accounts) {
-    if (row.activationStatus?.status?.hasCompletedActivation || row.vm?.id) activated += 1;
-    if (row.hasRedeemedInviteCode || row.redeemResult?.status === 200) redeemed += 1;
-    if (row.ownInvite?.code) withOwnInvite += 1;
-  }
-  return { total: accounts.length, activated, redeemed, withOwnInvite };
 }
 
 function emptyJobState() {
@@ -75,9 +58,21 @@ function emptyJobState() {
   };
 }
 
+function normalizeRunParams(params, defaultProxy) {
+  return {
+    count: Math.min(50, Math.max(1, Number(params.count) || 1)),
+    concurrency: Math.min(5, Math.max(1, Number(params.concurrency) || 1)),
+    inviteCode: String(params.inviteCode || "").trim(),
+    activateOwnInvite: params.activateOwnInvite !== false,
+    proxy: params.proxy !== undefined ? String(params.proxy).trim() : defaultProxy,
+    region: String(params.region || "JP").trim().toUpperCase() || "JP",
+    saveCookies: params.saveCookies !== false,
+  };
+}
+
 /** Manages batch execution, cancellation via AbortController, and SSE event broadcasting. */
 function createJobRunner({
-  accountsFile,
+  accountStore,
   cookiesDir,
   defaultProxy,
   mailClient,
@@ -99,75 +94,71 @@ function createJobRunner({
     activeJob.steps = FLOW_STEPS.map((s) => ({ ...s, state: "pending", detail: "" }));
   }
 
+  function updateStepProgress({ stepId, state, detail }) {
+    if (stepId === "mail" && state === "done" && detail) activeJob.currentEmail = detail;
+    const target = activeJob.steps.find((s) => s.id === stepId);
+    if (target) {
+      target.state = state;
+      if (detail !== undefined) target.detail = detail;
+    }
+    emit("step", {
+      currentIndex: activeJob.currentIndex,
+      currentEmail: activeJob.currentEmail,
+      steps: activeJob.steps,
+    });
+  }
+
   async function start(params) {
     if (activeJob.running) return false;
-    const count = Math.min(50, Math.max(1, Number(params.count) || 1));
-    const concurrency = Math.min(5, Math.max(1, Number(params.concurrency) || 1));
-    const inviteCode = String(params.inviteCode || "").trim();
-    const activateOwnInvite = params.activateOwnInvite !== false;
-    const proxy = params.proxy !== undefined ? String(params.proxy).trim() : defaultProxy;
-    const region = String(params.region || "JP").trim().toUpperCase() || "JP";
-    const saveCookies = params.saveCookies !== false;
+    const cfg = normalizeRunParams(params, defaultProxy);
 
     controller = new AbortController();
     activeJob = {
       ...emptyJobState(),
       running: true,
       id: `job-${Date.now()}`,
-      total: count,
-      concurrency,
+      total: cfg.count,
+      concurrency: cfg.concurrency,
       startedAt: new Date().toISOString(),
     };
     emit("job_started", activeJob);
-    pushLog(`Bắt đầu chạy ${count} tài khoản (luồng=${concurrency}, proxy=${proxy || "direct"}, invite=${inviteCode || "không"})`);
-
-    if (saveCookies) mkdirSync(cookiesDir, { recursive: true });
+    pushLog(`Bắt đầu chạy ${cfg.count} tài khoản (luồng=${cfg.concurrency}, proxy=${cfg.proxy || "direct"}, invite=${cfg.inviteCode || "không"})`);
 
     const runWork = runConcurrentBatch({
-      count,
-      concurrency,
+      count: cfg.count,
+      concurrency: cfg.concurrency,
       signal: controller.signal,
       runOne: async (index) => {
         activeJob.currentIndex = Math.max(activeJob.currentIndex, index);
-        if (concurrency === 1) {
+        if (cfg.concurrency === 1) {
           activeJob.currentEmail = null;
           resetSteps();
         }
         emit("job_progress", activeJob);
 
-        const cookieJarPath = saveCookies
-          ? join(cookiesDir, `account-${Date.now()}-${index}.txt`)
-          : join(tmpdir(), `muse-ui-${process.pid}-${Date.now()}-${index}.txt`);
-        const httpClient = createHttpClient({ proxy, cookieJarPath });
-
         try {
-          const record = await runAccountFn({
+          const record = await runManagedAccount({
+            index,
+            proxy: cfg.proxy,
+            cookiesDir,
+            saveCookies: cfg.saveCookies,
             mailClient,
-            httpClient,
-            inviteCode,
-            activateOwnInvite,
-            region,
+            createHttpClient,
+            runAccountFn,
+            inviteCode: cfg.inviteCode,
+            activateOwnInvite: cfg.activateOwnInvite,
+            region: cfg.region,
             signal: controller.signal,
-            log: (msg) => pushLog(concurrency > 1 ? `[#${index}] ${msg}` : msg),
-            onProgress: ({ stepId, state, detail }) => {
-              if (concurrency > 1) return;
-              if (stepId === "mail" && state === "done" && detail) activeJob.currentEmail = detail;
-              const target = activeJob.steps.find((s) => s.id === stepId);
-              if (target) {
-                target.state = state;
-                if (detail !== undefined) target.detail = detail;
-              }
-              emit("step", { currentIndex: activeJob.currentIndex, currentEmail: activeJob.currentEmail, steps: activeJob.steps });
-            },
+            log: (msg) => pushLog(cfg.concurrency > 1 ? `[#${index}] ${msg}` : msg),
+            onProgress: cfg.concurrency > 1 ? undefined : updateStepProgress,
           });
-          if (!saveCookies) record.cookieJarPath = null;
-          appendAccount(accountsFile, record);
+          accountStore.append(record);
           activeJob.succeeded += 1;
           pushLog(`Hoàn tất ${record.email} (VM=${record.vm?.id || "-"}, mã riêng=${record.ownInvite?.code || "-"})`, "success");
-          emit("account_done", { record, job: activeJob, accounts: readAccounts(accountsFile) });
+          emit("account_done", { record, job: activeJob, accounts: accountStore.list() });
         } catch (error) {
           activeJob.failed += 1;
-          if (concurrency === 1) {
+          if (cfg.concurrency === 1) {
             const runningStep = activeJob.steps.find((s) => s.state === "running");
             if (runningStep) {
               runningStep.state = "error";
@@ -176,8 +167,6 @@ function createJobRunner({
           }
           pushLog(`Lỗi tài khoản ${index}: ${error.message}`, "error");
           emit("account_fail", { error: error.message, job: activeJob });
-        } finally {
-          if (!saveCookies) rmSync(cookieJarPath, { force: true });
         }
       },
     });
@@ -189,7 +178,7 @@ function createJobRunner({
         activeJob.finishedAt = new Date().toISOString();
         controller = null;
         pushLog(`Kết thúc batch: ${activeJob.succeeded}/${activeJob.total} thành công, ${activeJob.failed} lỗi.`);
-        emit("job_done", { job: activeJob, accounts: readAccounts(accountsFile) });
+        emit("job_done", { job: activeJob, accounts: accountStore.list() });
       });
 
     return true;
@@ -206,12 +195,26 @@ function createJobRunner({
   return { start, stop, getJob: () => activeJob };
 }
 
+function resolveStaticFile(uiRoot, pathname) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return null;
+  }
+  const relative = decoded === "/" ? "index.html" : decoded.replace(/^\/+/, "");
+  const target = resolve(uiRoot, relative);
+  if (target !== uiRoot && !target.startsWith(`${uiRoot}${sep}`)) return null;
+  const st = statSync(target, { throwIfNoEntry: false });
+  return st?.isFile() ? target : null;
+}
+
 /** Creates the HTTP application handler and job runner for the Muse Web UI. */
 export function createMuseApp({
-  accountsFile = DEFAULT_ACCOUNTS_FILE,
-  cookiesDir = DEFAULT_COOKIES_DIR,
-  uiDir = DEFAULT_UI_DIR,
-  defaultProxy = process.env.MUSE_PROXY ?? "http://127.0.0.1:60000",
+  accountsFile = DEFAULT_MUSE_PATHS.accountsFile,
+  cookiesDir = DEFAULT_MUSE_PATHS.cookiesDir,
+  uiDir = DEFAULT_MUSE_PATHS.uiDir,
+  defaultProxy = DEFAULT_MUSE_PATHS.defaultProxy,
   mailConfig = loadWorkerMailConfig(),
   createMailClient = createWorkerMailClient,
   createHttpClient = createMuseHttpClient,
@@ -221,49 +224,63 @@ export function createMuseApp({
   verifyFn = fetchAccountVerification,
   fetchImpl = fetch,
 } = {}) {
+  const uiRoot = resolve(uiDir);
   const clients = new Set();
+  const accountStore = createAccountStore(accountsFile);
+  const mailClient = createMailClient(mailConfig);
   let lastProxyInfo = null;
 
   function emit(event, data) {
-    const line = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    if (clients.size === 0) return;
+    const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const res of clients) {
-      try { res.write(line); } catch { clients.delete(res); }
+      if (res.writableEnded || res.destroyed) {
+        clients.delete(res);
+        continue;
+      }
+      try { res.write(payload); } catch { clients.delete(res); }
     }
   }
 
-  const mailClient = createMailClient(mailConfig);
   const runner = createJobRunner({
-    accountsFile, cookiesDir, defaultProxy, mailClient, createHttpClient, runAccountFn, emit,
+    accountStore, cookiesDir, defaultProxy, mailClient, createHttpClient, runAccountFn, emit,
   });
 
-  async function inspectWorkerMail() {
+  async function fetchDomainHealth(forceRefresh) {
+    if (mailClient?.getDomainHealth) return mailClient.getDomainHealth(forceRefresh);
+    if (mailClient?.getDomains) {
+      const domains = await mailClient.getDomains(forceRefresh);
+      return { total: domains.length, healthy: domains, dead: [] };
+    }
+    const headers = mailConfig.authToken ? { Authorization: `Bearer ${mailConfig.authToken}` } : {};
+    const consoleRes = await fetchImpl(`${mailConfig.baseUrl}/api/console`, { headers, signal: AbortSignal.timeout(4000) });
+    const data = consoleRes.ok ? await consoleRes.json() : null;
+    const domains = Array.isArray(data?.domains) ? data.domains : [];
+    return { total: domains.length, healthy: domains, dead: [] };
+  }
+
+  async function inspectWorkerMail(forceRefresh = false) {
     try {
-      const headers = mailConfig.authToken ? { Authorization: `Bearer ${mailConfig.authToken}` } : {};
       const [healthRes, domainHealth] = await Promise.all([
         fetchImpl(`${mailConfig.baseUrl}/health`, { signal: AbortSignal.timeout(3000) }),
-        mailClient?.getDomainHealth
-          ? mailClient.getDomainHealth()
-          : mailClient?.getDomains
-            ? mailClient.getDomains().then((d) => ({ total: d.length, healthy: d, dead: [] }))
-            : fetchImpl(`${mailConfig.baseUrl}/api/console`, { headers, signal: AbortSignal.timeout(4000) })
-                .then((r) => (r.ok ? r.json() : null))
-                .then((j) => ({ total: j?.domains?.length || 0, healthy: j?.domains || [], dead: [] })),
+        fetchDomainHealth(forceRefresh),
       ]);
+      const healthy = domainHealth.healthy || [];
       return {
-        ok: healthRes.ok && domainHealth.healthy.length > 0,
+        ok: healthRes.ok && healthy.length > 0,
         url: mailConfig.baseUrl,
-        domainCount: domainHealth.healthy.length,
+        domainCount: healthy.length,
         totalDomains: domainHealth.total,
+        healthyDomains: healthy,
         deadDomains: domainHealth.dead || [],
       };
     } catch {
-      return { ok: false, url: mailConfig.baseUrl, domainCount: 0, totalDomains: 0, deadDomains: [] };
+      return { ok: false, url: mailConfig.baseUrl, domainCount: 0, totalDomains: 0, healthyDomains: [], deadDomains: [] };
     }
   }
 
   async function withSavedAccount(email, proxy, res, action) {
-    const normalized = String(email || "").trim().toLowerCase();
-    const account = readAccounts(accountsFile).find((row) => row.email?.toLowerCase() === normalized);
+    const account = accountStore.findByEmail(email);
     if (!account?.cookieJarPath || !existsSync(account.cookieJarPath)) {
       return sendJson(res, 404, { ok: false, error: "Không tìm thấy cookie phiên đã lưu cho tài khoản này." });
     }
@@ -277,9 +294,8 @@ export function createMuseApp({
   }
 
   function serveStatic(pathname, res) {
-    const relative = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
-    const target = resolve(uiDir, relative);
-    if (!target.startsWith(resolve(uiDir)) || !existsSync(target)) {
+    const target = resolveStaticFile(uiRoot, pathname);
+    if (!target) {
       res.writeHead(404);
       res.end("Not Found");
       return;
@@ -288,37 +304,36 @@ export function createMuseApp({
     res.end(readFileSync(target));
   }
 
-  async function handleRequest(req, res) {
-    const url = new URL(req.url || "/", "http://127.0.0.1");
-
-    if (req.method === "GET" && (url.pathname === "/" || url.pathname.startsWith("/assets/"))) {
-      return serveStatic(url.pathname === "/" ? "/" : url.pathname.slice("/assets/".length), res);
-    }
-
-    if (req.method === "GET" && url.pathname === "/api/muse/events") {
+  const routes = {
+    "GET /api/muse/events": (req, res) => {
       res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache, no-transform", Connection: "keep-alive" });
       clients.add(res);
-      res.write(`event: snapshot\ndata: ${JSON.stringify({ job: runner.getJob(), accounts: readAccounts(accountsFile), proxy: lastProxyInfo })}\n\n`);
+      res.write(`event: snapshot\ndata: ${JSON.stringify({ job: runner.getJob(), accounts: accountStore.list(), proxy: lastProxyInfo })}\n\n`);
       const keepalive = setInterval(() => {
+        if (res.writableEnded || res.destroyed) {
+          clearInterval(keepalive);
+          clients.delete(res);
+          return;
+        }
         try { res.write(": keepalive\n\n"); } catch { clearInterval(keepalive); clients.delete(res); }
       }, 15_000);
       req.on("close", () => { clearInterval(keepalive); clients.delete(res); });
-      return;
-    }
+    },
 
-    if (req.method === "GET" && url.pathname === "/api/muse/status") {
-      const accounts = readAccounts(accountsFile);
+    "GET /api/muse/status": async (_req, res, url) => {
+      const accounts = accountStore.list();
+      const forceRefresh = url.searchParams.get("refresh") === "1";
       return sendJson(res, 200, {
         ok: true,
-        workerMail: await inspectWorkerMail(),
+        workerMail: await inspectWorkerMail(forceRefresh),
         proxy: { configured: defaultProxy, info: lastProxyInfo },
         job: runner.getJob(),
         summary: summarizeAccounts(accounts),
         stepsMeta: FLOW_STEPS,
       });
-    }
+    },
 
-    if (req.method === "POST" && url.pathname === "/api/muse/check-proxy") {
+    "POST /api/muse/check-proxy": async (req, res) => {
       const body = await readJsonBody(req).catch(() => ({}));
       const proxy = body.proxy !== undefined ? String(body.proxy).trim() : defaultProxy;
       const client = createHttpClient({ proxy });
@@ -327,36 +342,35 @@ export function createMuseApp({
       lastProxyInfo = info ? { ...info, checkedAt: new Date().toISOString(), proxy } : { ok: false, proxy, checkedAt: new Date().toISOString() };
       emit("proxy", lastProxyInfo);
       return sendJson(res, 200, { ok: Boolean(info), proxy, info });
-    }
+    },
 
-    if (req.method === "GET" && url.pathname === "/api/muse/accounts") {
-      const accounts = readAccounts(accountsFile);
+    "GET /api/muse/accounts": (_req, res) => {
+      const accounts = accountStore.list();
       return sendJson(res, 200, { ok: true, accounts, summary: summarizeAccounts(accounts) });
-    }
+    },
 
-    if (req.method === "GET" && url.pathname === "/api/muse/accounts/export") {
-      const accounts = readAccounts(accountsFile);
+    "GET /api/muse/accounts/export": (_req, res, url) => {
+      const accounts = accountStore.list();
       const isCsv = url.searchParams.get("format") === "csv";
       res.writeHead(200, {
         "Content-Type": isCsv ? "text/csv; charset=utf-8" : "application/x-ndjson; charset=utf-8",
         "Content-Disposition": `attachment; filename="muse-accounts.${isCsv ? "csv" : "jsonl"}"`,
       });
       res.end(isCsv ? accountsToCsv(accounts) : accounts.map((row) => JSON.stringify(row)).join("\n"));
-      return;
-    }
+    },
 
-    if (req.method === "POST" && url.pathname === "/api/muse/run") {
+    "POST /api/muse/run": async (req, res) => {
       const body = await readJsonBody(req).catch(() => null);
       if (!body) return sendJson(res, 400, { ok: false, error: "JSON không hợp lệ." });
       if (!(await runner.start(body))) return sendJson(res, 409, { ok: false, error: "Đang có tiến trình chạy." });
       return sendJson(res, 202, { ok: true, job: runner.getJob() });
-    }
+    },
 
-    if (req.method === "POST" && url.pathname === "/api/muse/stop") {
+    "POST /api/muse/stop": (_req, res) => {
       return sendJson(res, 200, runner.stop() ? { ok: true, stopping: true } : { ok: true, running: false });
-    }
+    },
 
-    if (req.method === "POST" && url.pathname === "/api/muse/accounts/redeem") {
+    "POST /api/muse/accounts/redeem": async (req, res) => {
       const body = await readJsonBody(req).catch(() => null);
       const inviteCode = String(body?.inviteCode || "").trim();
       const proxy = body?.proxy !== undefined ? String(body.proxy).trim() : defaultProxy;
@@ -365,29 +379,39 @@ export function createMuseApp({
       return withSavedAccount(body.email, proxy, res, async (account, httpClient) => {
         const result = await redeemFn({ httpClient, inviteCode });
         const verification = result.status === 200 ? await verifyFn({ httpClient, skipHomePage: true }).catch(() => null) : null;
-        const updated = updateAccount(accountsFile, account.email, (prev) => ({
+        const updated = accountStore.update(account.email, (prev) => ({
           ...prev,
           redeemResult: result,
           ...(verification ? { hasRedeemedInviteCode: verification.hasRedeemedInviteCode, activationStatus: verification.activationStatus ?? prev.activationStatus } : {}),
         }));
-        emit("accounts_updated", { accounts: readAccounts(accountsFile) });
+        emit("accounts_updated", { accounts: accountStore.list() });
         return sendJson(res, result.status === 200 ? 200 : 400, { ok: result.status === 200, result, account: updated });
       });
-    }
+    },
 
-    if (req.method === "POST" && url.pathname === "/api/muse/accounts/activate-invite") {
+    "POST /api/muse/accounts/activate-invite": async (req, res) => {
       const body = await readJsonBody(req).catch(() => null);
       const proxy = body?.proxy !== undefined ? String(body.proxy).trim() : defaultProxy;
       if (!body?.email) return sendJson(res, 400, { ok: false, error: "Thiếu email." });
 
       return withSavedAccount(body.email, proxy, res, async (account, httpClient) => {
         const result = await activateOwnInviteFn({ httpClient });
-        const updated = result.ownInvite ? updateAccount(accountsFile, account.email, { ownInvite: result.ownInvite }) : account;
-        emit("accounts_updated", { accounts: readAccounts(accountsFile) });
+        const updated = result.ownInvite ? accountStore.update(account.email, { ownInvite: result.ownInvite }) : account;
+        emit("accounts_updated", { accounts: accountStore.list() });
         return sendJson(res, result.ownInvite ? 200 : 400, { ok: Boolean(result.ownInvite), result, account: updated });
       });
+    },
+  };
+
+  async function handleRequest(req, res) {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+
+    if (req.method === "GET" && (url.pathname === "/" || url.pathname.startsWith("/assets/"))) {
+      return serveStatic(url.pathname === "/" ? "/" : url.pathname.slice("/assets/".length), res);
     }
 
+    const handler = routes[`${req.method} ${url.pathname}`];
+    if (handler) return handler(req, res, url);
     return sendJson(res, 404, { ok: false, error: "Not Found" });
   }
 
@@ -405,7 +429,13 @@ export function createMuseApp({
 function parseServerArgs(argv) {
   let port = Number(process.env.MUSE_UI_PORT || 8788);
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === "--port" && argv[i + 1]) port = Number(argv[++i]);
+    if (argv[i] === "--port" && argv[i + 1]) {
+      const parsed = Number(argv[++i]);
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+        throw new Error(`Invalid port: ${argv[i]}`);
+      }
+      port = parsed;
+    }
   }
   return { port };
 }
@@ -417,5 +447,11 @@ if (isEntrypoint) {
   const server = http.createServer((req, res) => {
     app.handleRequest(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   });
+  const shutdown = () => {
+    app.close();
+    server.close(() => process.exit(0));
+  };
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
   server.listen(port, "127.0.0.1", () => console.log(`Muse Web UI listening on http://127.0.0.1:${port}`));
 }

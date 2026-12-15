@@ -1,15 +1,19 @@
-import { mkdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { mkdirSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createWorkerMailClient, loadWorkerMailConfig } from "./mail-client.mjs";
 import { createMuseHttpClient } from "./http-client.mjs";
-import { runConcurrentBatch, runMuseAccount } from "./muse-flow.mjs";
+import { runConcurrentBatch } from "./muse-flow.mjs";
+import { DEFAULT_MUSE_PATHS, runManagedAccount } from "./runner.mjs";
 import { appendAccount } from "./store.mjs";
 
-const MUSE_DIR = dirname(fileURLToPath(import.meta.url));
-const DEFAULT_OUT = join(MUSE_DIR, "output", "accounts.jsonl");
-const DEFAULT_COOKIES_DIR = join(MUSE_DIR, "output", "cookies");
+function parseIntFlag(raw, flag, min, max = Infinity) {
+  const value = Number(raw);
+  if (!Number.isFinite(value) || !Number.isInteger(value)) {
+    throw new Error(`Invalid integer value for ${flag}: ${raw}`);
+  }
+  return Math.min(max, Math.max(min, value));
+}
 
 /** Parses CLI flags for the Muse + worker-mail runner. */
 export function parseCliArgs(argv) {
@@ -18,32 +22,34 @@ export function parseCliArgs(argv) {
     concurrency: 1,
     inviteCode: process.env.MUSE_INVITE_CODE || "",
     activateOwnInvite: true,
-    proxy: process.env.MUSE_PROXY ?? "http://127.0.0.1:60000",
+    proxy: DEFAULT_MUSE_PATHS.defaultProxy,
     mailUrl: process.env.WORKER_MAIL_URL || "",
     region: "JP",
     otpTimeoutMs: 60_000,
-    out: DEFAULT_OUT,
-    cookiesDir: DEFAULT_COOKIES_DIR,
+    out: DEFAULT_MUSE_PATHS.accountsFile,
+    cookiesDir: DEFAULT_MUSE_PATHS.cookiesDir,
     saveCookies: true,
     help: false,
   };
+
   const nextValue = (i, flag) => {
     const val = argv[i + 1];
     if (val === undefined) throw new Error(`Missing value for ${flag}`);
     return val;
   };
+
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--help" || arg === "-h") options.help = true;
-    else if (arg === "--count") options.count = Math.max(1, Number(nextValue(i++, arg)));
-    else if (arg === "--concurrency") options.concurrency = Math.min(10, Math.max(1, Number(nextValue(i++, arg))));
+    else if (arg === "--count") options.count = parseIntFlag(nextValue(i++, arg), arg, 1);
+    else if (arg === "--concurrency") options.concurrency = parseIntFlag(nextValue(i++, arg), arg, 1, 10);
     else if (arg === "--invite-code") options.inviteCode = nextValue(i++, arg).trim();
     else if (arg === "--no-own-invite") options.activateOwnInvite = false;
     else if (arg === "--proxy") options.proxy = nextValue(i++, arg);
     else if (arg === "--direct") options.proxy = "";
     else if (arg === "--mail-url") options.mailUrl = nextValue(i++, arg);
     else if (arg === "--region") options.region = nextValue(i++, arg).toUpperCase();
-    else if (arg === "--otp-timeout") options.otpTimeoutMs = Math.max(5000, Number(nextValue(i++, arg)));
+    else if (arg === "--otp-timeout") options.otpTimeoutMs = parseIntFlag(nextValue(i++, arg), arg, 5000);
     else if (arg === "--out") options.out = nextValue(i++, arg);
     else if (arg === "--cookies-dir") options.cookiesDir = nextValue(i++, arg);
     else if (arg === "--no-save-cookies") options.saveCookies = false;
@@ -88,42 +94,50 @@ async function main() {
       (proxyInfo ? ` ip=${proxyInfo.query} (${proxyInfo.countryCode}/${proxyInfo.isp})` : ""),
   );
 
-  if (options.saveCookies) mkdirSync(options.cookiesDir, { recursive: true });
   mkdirSync(dirname(options.out), { recursive: true });
 
+  const controller = new AbortController();
+  const onSigint = () => {
+    console.error("\n[abort] Đang dừng batch...");
+    controller.abort();
+  };
+  process.once("SIGINT", onSigint);
+
   const results = [];
-  await runConcurrentBatch({
-    count: options.count,
-    concurrency: options.concurrency,
-    runOne: async (index, total) => {
-      const prefix = options.concurrency > 1 ? `[#${index}] ` : "";
-      console.log(`\n=== Account ${index}/${total} ===`);
-      const cookieJarPath = options.saveCookies
-        ? join(options.cookiesDir, `account-${Date.now()}-${index}.txt`)
-        : join(tmpdir(), `muse-cookies-${process.pid}-${Date.now()}-${index}.txt`);
-      const httpClient = createMuseHttpClient({ proxy: options.proxy, cookieJarPath });
-      try {
-        const record = await runMuseAccount({
-          mailClient,
-          httpClient,
-          inviteCode: options.inviteCode,
-          activateOwnInvite: options.activateOwnInvite,
-          region: options.region,
-          otpTimeoutMs: options.otpTimeoutMs,
-          log: (msg) => console.log(prefix + msg),
-        });
-        if (!options.saveCookies) record.cookieJarPath = null;
-        appendAccount(options.out, record);
-        results.push({ ok: true, email: record.email, ownInvite: record.ownInvite?.code ?? null });
-        console.log(`${prefix}[done] ${record.email} -> saved to ${options.out}`);
-      } catch (error) {
-        results.push({ ok: false, error: error.message });
-        console.error(`${prefix}[fail] ${error.message}`);
-      } finally {
-        if (!options.saveCookies) rmSync(cookieJarPath, { force: true });
-      }
-    },
-  });
+  try {
+    await runConcurrentBatch({
+      count: options.count,
+      concurrency: options.concurrency,
+      signal: controller.signal,
+      runOne: async (index, total) => {
+        const prefix = options.concurrency > 1 ? `[#${index}] ` : "";
+        console.log(`\n=== Account ${index}/${total} ===`);
+        try {
+          const record = await runManagedAccount({
+            index,
+            proxy: options.proxy,
+            cookiesDir: options.cookiesDir,
+            saveCookies: options.saveCookies,
+            mailClient,
+            inviteCode: options.inviteCode,
+            activateOwnInvite: options.activateOwnInvite,
+            region: options.region,
+            otpTimeoutMs: options.otpTimeoutMs,
+            signal: controller.signal,
+            log: (msg) => console.log(prefix + msg),
+          });
+          appendAccount(options.out, record);
+          results.push({ ok: true, email: record.email, ownInvite: record.ownInvite?.code ?? null });
+          console.log(`${prefix}[done] ${record.email} -> saved to ${options.out}`);
+        } catch (error) {
+          results.push({ ok: false, error: error.message });
+          console.error(`${prefix}[fail] ${error.message}`);
+        }
+      },
+    });
+  } finally {
+    process.removeListener("SIGINT", onSigint);
+  }
 
   const okCount = results.filter((r) => r.ok).length;
   console.log(`\nSummary: ${okCount}/${options.count} succeeded.`);
