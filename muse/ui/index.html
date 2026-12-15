@@ -1,165 +1,522 @@
 <!doctype html>
 <html lang="vi">
+
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Muse × Worker Mail — Quản lý tài khoản</title>
-<link rel="stylesheet" href="/assets/app.css">
-<script type="module" src="/assets/app.js"></script>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" id="meta-theme-color" content="#eef2f7">
+  <title>Buff Token Muse &amp; VM</title>
+  <script>
+    (() => {
+      try {
+        const saved = localStorage.getItem("muse-ui-theme");
+        const dark = saved ? saved === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+        const meta = document.getElementById("meta-theme-color");
+        if (meta && dark) meta.setAttribute("content", "#090d16");
+      } catch { }
+    })();
+  </script>
+  <link rel="stylesheet" href="/assets/app.css">
+  <script type="module" src="/assets/app.js"></script>
 </head>
+
 <body>
-<header class="topbar">
-  <div class="container topbar-inner">
-    <div class="brand-group">
-      <span class="brand-mark" aria-hidden="true">M</span>
-      <div>
-        <strong class="brand-title">Muse × Worker Mail</strong>
-        <span class="brand-sub">Bảng điều khiển tạo &amp; kích hoạt tài khoản</span>
-      </div>
-    </div>
-    <div class="status-cluster">
-      <div class="status-pill" id="mail-pill">
-        <i class="dot"></i>
-        <span id="mail-status-text">Đang kiểm tra Worker Mail…</span>
-        <a id="mail-open-link" class="pill-link" href="http://127.0.0.1:8787" target="_blank" rel="noreferrer">Mở hộp thư</a>
-      </div>
-      <div class="status-pill" id="proxy-pill">
-        <i class="dot"></i>
-        <span id="proxy-status-text">Proxy chưa kiểm tra</span>
-        <button class="pill-action" id="check-proxy-btn" type="button">Kiểm tra Proxy</button>
-      </div>
-    </div>
-  </div>
-</header>
+  <svg class="svg-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <defs>
+      <symbol id="ic-brand" viewBox="0 0 24 24">
+        <path d="M5 17V7l4.5 5.2L14 7v10" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+          stroke-linejoin="round" fill="none" />
+        <circle cx="18.5" cy="8.5" r="2" fill="currentColor" />
+        <path d="M18.5 13v4" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+      </symbol>
+      <symbol id="ic-mail" viewBox="0 0 24 24">
+        <rect x="3" y="5" width="18" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8" />
+        <path d="m4 7.5 8 5.5 8-5.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+          stroke-linejoin="round" />
+      </symbol>
+      <symbol id="ic-refresh" viewBox="0 0 24 24">
+        <path d="M20 6v5h-5M4 18v-5h5M5.8 9A7.5 7.5 0 0 1 19 8M18.2 15A7.5 7.5 0 0 1 5 16" fill="none"
+          stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+      </symbol>
+      <symbol id="ic-external" viewBox="0 0 24 24">
+        <path d="M14 5h5v5M19 5l-9 9M10 6H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4" fill="none"
+          stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+      </symbol>
+      <symbol id="ic-users" viewBox="0 0 24 24">
+        <circle cx="9.5" cy="8.5" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8" />
+        <path d="M3.5 19.5c0-3 2.7-5 6-5s6 2 6 5" fill="none" stroke="currentColor" stroke-width="1.8"
+          stroke-linecap="round" />
+        <path d="M16.5 5.8a2.7 2.7 0 0 1 0 5.4M20.5 19.5c0-2.3-1.6-4.1-4-4.7" fill="none" stroke="currentColor"
+          stroke-width="1.8" stroke-linecap="round" />
+      </symbol>
+      <symbol id="ic-server" viewBox="0 0 24 24">
+        <rect x="4" y="4" width="16" height="6.5" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.8" />
+        <rect x="4" y="13.5" width="16" height="6.5" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.8" />
+        <circle cx="7.5" cy="7.25" r="1" fill="currentColor" />
+        <circle cx="7.5" cy="16.75" r="1" fill="currentColor" />
+      </symbol>
+      <symbol id="ic-ticket" viewBox="0 0 24 24">
+        <path
+          d="M4 8.5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2V10a2 2 0 0 0 0 4v1.5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V14a2 2 0 0 0 0-4V8.5Z"
+          fill="none" stroke="currentColor" stroke-width="1.8" />
+        <path d="M14.5 7.5v9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="2 2" />
+      </symbol>
+      <symbol id="ic-key" viewBox="0 0 24 24">
+        <circle cx="8.5" cy="14.5" r="4" fill="none" stroke="currentColor" stroke-width="1.8" />
+        <path d="m11.5 11.7 7.5-7.2M16 7.5l2.5 2.5M18.5 5l2.2 2.2" fill="none" stroke="currentColor" stroke-width="1.8"
+          stroke-linecap="round" stroke-linejoin="round" />
+      </symbol>
+      <symbol id="ic-play" viewBox="0 0 24 24">
+        <path d="M7.5 5.5 18.5 12l-11 6.5V5.5Z" fill="currentColor" />
+      </symbol>
+      <symbol id="ic-stop" viewBox="0 0 24 24">
+        <rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor" />
+      </symbol>
+      <symbol id="ic-copy" viewBox="0 0 24 24">
+        <rect x="8.5" y="8.5" width="11" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.8" />
+        <path d="M15.5 8.5V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9.5a2 2 0 0 0 2 2h2.5" fill="none" stroke="currentColor"
+          stroke-width="1.8" />
+      </symbol>
+      <symbol id="ic-check" viewBox="0 0 24 24">
+        <path d="m5 12.5 4.5 4.5 9.5-9.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+          stroke-linejoin="round" />
+      </symbol>
+      <symbol id="ic-terminal" viewBox="0 0 24 24">
+        <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8" />
+        <path d="m7.5 9.5 3 2.5-3 2.5M12.5 15h4" fill="none" stroke="currentColor" stroke-width="1.8"
+          stroke-linecap="round" stroke-linejoin="round" />
+      </symbol>
+      <symbol id="ic-search" viewBox="0 0 24 24">
+        <circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.8" />
+        <path d="m16 16 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+      </symbol>
+      <symbol id="ic-download" viewBox="0 0 24 24">
+        <path d="M12 4.5v10.5m0 0-4-4m4 4 4-4M5 18.5h14" fill="none" stroke="currentColor" stroke-width="1.8"
+          stroke-linecap="round" stroke-linejoin="round" />
+      </symbol>
+      <symbol id="ic-eye" viewBox="0 0 24 24">
+        <path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z" fill="none" stroke="currentColor"
+          stroke-width="1.8" stroke-linejoin="round" />
+        <circle cx="12" cy="12" r="2.6" fill="none" stroke="currentColor" stroke-width="1.8" />
+      </symbol>
+      <symbol id="ic-wrap" viewBox="0 0 24 24">
+        <path d="M4 7h16M4 12h12a3 3 0 0 1 0 6h-3.5m0 0 2-2m-2 2 2 2M4 17h5" fill="none" stroke="currentColor"
+          stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+      </symbol>
+      <symbol id="ic-trash" viewBox="0 0 24 24">
+        <path d="M5 7h14M9.5 7V5h5v2M8 7l.8 11.5a1.5 1.5 0 0 0 1.5 1.4h3.4a1.5 1.5 0 0 0 1.5-1.4L16 7" fill="none"
+          stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+      </symbol>
+      <symbol id="ic-moon" viewBox="0 0 24 24">
+        <path d="M20.4 14.8A8.5 8.5 0 0 1 9.2 3.6a8.5 8.5 0 1 0 11.2 11.2Z" fill="none" stroke="currentColor"
+          stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+      </symbol>
+      <symbol id="ic-sun" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="4.2" fill="none" stroke="currentColor" stroke-width="1.8" />
+        <path
+          d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"
+          fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+      </symbol>
+    </defs>
+  </svg>
 
-<main class="container main-stack">
-  <section class="kpi-strip" aria-label="Tổng quan tài khoản">
-    <div class="kpi-cell">
-      <span class="kpi-label">Tổng tài khoản</span>
-      <strong class="kpi-value" id="stat-total">0</strong>
-    </div>
-    <div class="kpi-cell">
-      <span class="kpi-label">Đã kích hoạt VM</span>
-      <strong class="kpi-value is-ok" id="stat-activated">0</strong>
-    </div>
-    <div class="kpi-cell">
-      <span class="kpi-label">Đã nhập mã mời</span>
-      <strong class="kpi-value is-blue" id="stat-redeemed">0</strong>
-    </div>
-    <div class="kpi-cell">
-      <span class="kpi-label">Có mã mời riêng</span>
-      <strong class="kpi-value" id="stat-own-invite">0</strong>
-    </div>
-  </section>
-
-  <section class="workspace-grid">
-    <form class="panel launcher-panel" id="run-form">
-      <div class="panel-head">
-        <div>
-          <h2>Chạy tạo tài khoản</h2>
-          <p>Lấy email &amp; OTP tự động từ Worker Mail, kích hoạt Muse qua proxy.</p>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand-group">
+        <span class="brand-mark" aria-hidden="true">
+          <svg class="ic">
+            <use href="#ic-brand" />
+          </svg>
+        </span>
+        <div class="brand-copy">
+          <strong class="brand-title">Buff Token Muse</strong>
         </div>
       </div>
-      <div class="form-grid">
-        <label class="field">
-          <span>Số lượng</span>
-          <input id="input-count" type="number" min="1" max="50" value="1" required>
-        </label>
-        <label class="field">
-          <span>Số luồng</span>
-          <input id="input-concurrency" type="number" min="1" max="5" value="1" required>
-        </label>
-        <label class="field">
-          <span>Region</span>
-          <select id="input-region">
-            <option value="JP" selected>JP (Nhật Bản)</option>
-            <option value="US">US (Hoa Kỳ)</option>
-          </select>
-        </label>
-        <label class="field">
-          <span>Mã mời cần nhập</span>
-          <input id="input-invite" type="text" maxlength="24" placeholder="Ví dụ: 65ORSA" value="65ORSA">
-        </label>
-        <label class="field field-wide">
-          <span>HTTP Proxy (để trống nếu chạy trực tiếp)</span>
-          <input id="input-proxy" type="text" value="http://127.0.0.1:60000" placeholder="http://127.0.0.1:60000">
-        </label>
+
+      <div class="telemetry-bar" aria-label="Trạng thái kết nối">
+        <div class="status-pill" id="mail-pill">
+          <i class="status-dot" aria-hidden="true"></i>
+          <span class="pill-label" id="mail-status-text">Đang kiểm tra Mail…</span>
+          <button class="pill-chip" id="dead-domains-btn" type="button" hidden
+            title="Xem chi tiết danh sách domain"></button>
+          <span class="pill-sep" aria-hidden="true"></span>
+          <a id="mail-open-link" class="pill-link" href="http://127.0.0.1:8787" target="_blank" rel="noreferrer">
+            <span>Hộp thư</span>
+            <svg class="ic ic-xs">
+              <use href="#ic-external" />
+            </svg>
+          </a>
+        </div>
+
+        <div class="status-pill" id="proxy-pill">
+          <i class="status-dot" aria-hidden="true"></i>
+          <span class="pill-label mono" id="proxy-status-text">Proxy chưa kiểm tra</span>
+          <span class="pill-sep" aria-hidden="true"></span>
+          <button class="pill-action" id="check-proxy-btn" type="button">
+            <svg class="ic ic-xs">
+              <use href="#ic-refresh" />
+            </svg>
+            <span>Kiểm tra</span>
+          </button>
+        </div>
+
+        <button class="theme-btn" id="theme-toggle-btn" type="button" title="Chuyển chế độ tối / sáng"
+          aria-label="Chuyển chế độ tối" aria-pressed="false">
+          <svg class="ic ic-sm" id="theme-icon">
+            <use href="#ic-moon" />
+          </svg>
+        </button>
       </div>
-      <div class="checkbox-row">
-        <label class="checkbox-label">
-          <input id="input-own-invite" type="checkbox" checked>
-          <span>Kích hoạt mã mời riêng sau khi tạo</span>
-        </label>
-        <label class="checkbox-label">
-          <input id="input-save-cookies" type="checkbox" checked>
-          <span>Lưu cookie phiên để thao tác lại</span>
-        </label>
+    </div>
+  </header>
+
+  <main class="container main-stack">
+    <section class="kpi-strip" aria-label="Tổng quan tài khoản">
+      <article class="kpi-cell">
+        <div class="kpi-head">
+          <span class="kpi-label">Tổng tài khoản</span>
+          <span class="kpi-icon"><svg class="ic ic-sm">
+              <use href="#ic-users" />
+            </svg></span>
+        </div>
+        <div class="kpi-foot">
+          <strong class="kpi-value" id="stat-total">0</strong>
+          <span class="kpi-meta" id="stat-total-meta">Lưu trữ cục bộ</span>
+        </div>
+      </article>
+
+      <article class="kpi-cell">
+        <div class="kpi-head">
+          <span class="kpi-label">Đã kích hoạt VM</span>
+          <span class="kpi-icon is-ok"><svg class="ic ic-sm">
+              <use href="#ic-server" />
+            </svg></span>
+        </div>
+        <div class="kpi-foot">
+          <strong class="kpi-value is-ok" id="stat-activated">0</strong>
+          <span class="kpi-badge is-ok" id="stat-activated-pct">0%</span>
+        </div>
+      </article>
+
+      <article class="kpi-cell">
+        <div class="kpi-head">
+          <span class="kpi-label">Đã nhập mã mời</span>
+          <span class="kpi-icon is-accent"><svg class="ic ic-sm">
+              <use href="#ic-ticket" />
+            </svg></span>
+        </div>
+        <div class="kpi-foot">
+          <strong class="kpi-value is-accent" id="stat-redeemed">0</strong>
+          <span class="kpi-meta" id="stat-redeemed-meta">0/0 đã buff</span>
+        </div>
+      </article>
+
+      <article class="kpi-cell">
+        <div class="kpi-head">
+          <span class="kpi-label">Mã mời riêng</span>
+          <span class="kpi-icon is-ok"><svg class="ic ic-sm">
+              <use href="#ic-key" />
+            </svg></span>
+        </div>
+        <div class="kpi-foot">
+          <strong class="kpi-value" id="stat-own-invite">0</strong>
+          <span class="kpi-meta" id="stat-own-uses">0/0 lượt</span>
+        </div>
+      </article>
+    </section>
+
+    <section class="workspace-grid">
+      <form class="panel launcher-panel" id="run-form">
+        <div class="panel-head">
+          <div>
+            <h2>Cấu hình chạy</h2>
+            <p>Lấy email &amp; OTP tự động từ Worker Mail, kích hoạt Muse qua proxy.</p>
+          </div>
+          <span class="panel-tag">Batch Runner</span>
+        </div>
+
+        <div class="form-section">
+          <div class="form-row-2">
+            <div class="field">
+              <div class="field-top">
+                <label for="input-count">Số lượng</label>
+                <div class="preset-group" role="group" aria-label="Chọn nhanh số lượng">
+                  <button class="preset-btn" type="button" data-count="1">1</button>
+                  <button class="preset-btn" type="button" data-count="3">3</button>
+                  <button class="preset-btn" type="button" data-count="5">5</button>
+                  <button class="preset-btn" type="button" data-count="10">10</button>
+                </div>
+              </div>
+              <input id="input-count" class="inset-input mono" type="number" min="1" max="50" value="1" required>
+            </div>
+
+            <div class="field">
+              <div class="field-top">
+                <label for="input-concurrency">Số luồng</label>
+                <span class="field-cap mono">1–5</span>
+              </div>
+              <input id="input-concurrency" class="inset-input mono" type="number" min="1" max="5" value="1" required>
+            </div>
+          </div>
+
+          <div class="form-row-2">
+            <div class="field">
+              <span class="field-label">Region OTP</span>
+              <input id="input-region" type="hidden" value="JP">
+              <div class="segmented" id="region-segmented" role="radiogroup" aria-label="Region gửi OTP">
+                <button class="seg-btn is-active" type="button" role="radio" aria-checked="true" data-region="JP">JP ·
+                  Nhật</button>
+                <button class="seg-btn" type="button" role="radio" aria-checked="false" data-region="US">US ·
+                  Mỹ</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="input-invite">Mã mời cần nhập</label>
+              <input id="input-invite" class="inset-input mono uppercase" type="text" maxlength="24"
+                placeholder="VD: 65ORSA" value="65ORSA">
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="input-proxy">HTTP Proxy</label>
+            <input id="input-proxy" class="inset-input mono" type="text" value="http://127.0.0.1:60000"
+              placeholder="http://127.0.0.1:60000">
+            <span class="field-hint">Để trống nếu chạy kết nối trực tiếp không qua proxy.</span>
+          </div>
+        </div>
+
+        <div class="toggle-group">
+          <label class="toggle-row">
+            <span class="toggle-copy">
+              <strong>Kích hoạt mã mời riêng</strong>
+              <small>Tự động lấy mã referral 30 lượt ngay sau khi xong VM</small>
+            </span>
+            <span class="switch">
+              <input id="input-own-invite" type="checkbox" checked>
+              <span class="switch-track" aria-hidden="true"></span>
+            </span>
+          </label>
+
+          <label class="toggle-row">
+            <span class="toggle-copy">
+              <strong>Lưu cookie phiên</strong>
+              <small>Giữ file Netscape cookie để nhập mã / kiểm tra lại sau</small>
+            </span>
+            <span class="switch">
+              <input id="input-save-cookies" type="checkbox" checked>
+              <span class="switch-track" aria-hidden="true"></span>
+            </span>
+          </label>
+        </div>
+
+        <div class="launcher-actions">
+          <button class="btn btn-primary" id="start-btn" type="submit">
+            <svg class="ic ic-sm">
+              <use href="#ic-play" />
+            </svg>
+            <span>Bắt đầu chạy</span>
+          </button>
+          <button class="btn btn-danger" id="stop-btn" type="button" disabled>
+            <svg class="ic ic-sm">
+              <use href="#ic-stop" />
+            </svg>
+            <span>Dừng lại</span>
+          </button>
+        </div>
+      </form>
+
+      <section class="panel pipeline-panel" aria-labelledby="pipeline-title">
+        <div class="panel-head">
+          <div>
+            <h2 id="pipeline-title">Tiến trình trực tiếp</h2>
+            <p id="job-subtitle">Sẵn sàng nhận lệnh chạy mới.</p>
+          </div>
+          <div class="pipeline-meta">
+            <span class="progress-readout mono" id="job-progress-text">0/0</span>
+            <span class="job-badge" id="job-badge">
+              <i class="badge-dot" aria-hidden="true"></i>
+              <span id="job-badge-text">Nhàn rỗi</span>
+            </span>
+          </div>
+        </div>
+
+        <div class="progress-track" aria-hidden="true">
+          <div class="progress-fill" id="job-progress-fill"></div>
+        </div>
+
+        <div class="console-shell">
+          <div class="console-bar">
+            <div class="console-title">
+              <svg class="ic ic-xs">
+                <use href="#ic-terminal" />
+              </svg>
+              <span>CONSOLE THỰC THI</span>
+              <span class="console-count mono" id="log-count">0 dòng</span>
+            </div>
+            <div class="console-tools">
+              <button class="console-btn" id="toggle-wrap-btn" type="button" aria-pressed="false"
+                title="Bật/tắt ngắt dòng tự động trong console">
+                <svg class="ic ic-xs">
+                  <use href="#ic-wrap" />
+                </svg>
+                <span>Ngắt dòng</span>
+              </button>
+              <button class="console-btn" id="clear-logs-btn" type="button" title="Xóa nhật ký đang hiển thị">
+                <svg class="ic ic-xs">
+                  <use href="#ic-trash" />
+                </svg>
+                <span>Làm sạch</span>
+              </button>
+            </div>
+          </div>
+          <div class="log-box" id="log-box" role="log" aria-live="polite"></div>
+        </div>
+      </section>
+    </section>
+
+    <section class="panel inventory-panel" aria-labelledby="inventory-title">
+      <div class="inventory-head">
+        <div class="inventory-title-group">
+          <div class="title-with-count">
+            <h2 id="inventory-title">Danh sách tài khoản</h2>
+            <span class="count-pill mono" id="accounts-count-badge">0</span>
+          </div>
+          <p>Theo dõi trạng thái VM, mã đã nhập, mã mời riêng và thao tác trực tiếp trên cookie đã lưu.</p>
+        </div>
+
+        <div class="toolbar">
+          <div class="search-wrap">
+            <svg class="ic ic-xs search-icon">
+              <use href="#ic-search" />
+            </svg>
+            <input class="inset-input search-input" id="search-input" type="search"
+              placeholder="Tìm email, mã mời, FRL/VM ID…">
+          </div>
+
+          <input id="filter-select" type="hidden" value="all">
+          <div class="filter-tabs" id="filter-tabs" role="tablist" aria-label="Lọc trạng thái tài khoản">
+            <button class="filter-tab is-active" type="button" role="tab" aria-selected="true" data-filter="all">Tất
+              cả</button>
+            <button class="filter-tab" type="button" role="tab" aria-selected="false" data-filter="activated">VM
+              Active</button>
+            <button class="filter-tab" type="button" role="tab" aria-selected="false" data-filter="redeemed">Đã
+              buff</button>
+            <button class="filter-tab" type="button" role="tab" aria-selected="false" data-filter="unredeemed">Chưa
+              buff</button>
+          </div>
+
+          <div class="export-group">
+            <a class="btn btn-secondary btn-sm" href="/api/muse/accounts/export?format=csv">
+              <svg class="ic ic-xs">
+                <use href="#ic-download" />
+              </svg>
+              <span>CSV</span>
+            </a>
+            <a class="btn btn-secondary btn-sm" href="/api/muse/accounts/export?format=jsonl">
+              <svg class="ic ic-xs">
+                <use href="#ic-download" />
+              </svg>
+              <span>JSONL</span>
+            </a>
+          </div>
+        </div>
       </div>
-      <div class="launcher-actions">
-        <button class="btn btn-primary" id="start-btn" type="submit">Bắt đầu chạy</button>
-        <button class="btn btn-danger" id="stop-btn" type="button" disabled>Dừng sau tài khoản này</button>
+
+      <div class="table-wrap">
+        <table class="accounts-table">
+          <thead>
+            <tr>
+              <th>Tài khoản</th>
+              <th>OTP &amp; Định danh</th>
+              <th>Trạng thái &amp; VM</th>
+              <th>Mã đã nhập</th>
+              <th>Mã mời riêng</th>
+              <th class="col-actions">Thao tác</th>
+            </tr>
+          </thead>
+          <tbody id="accounts-tbody"></tbody>
+        </table>
+        <div class="empty-table" id="empty-accounts" hidden>
+          <span class="empty-icon" aria-hidden="true"><svg class="ic">
+              <use href="#ic-users" />
+            </svg></span>
+          <strong id="empty-title">Chưa có tài khoản nào</strong>
+          <p id="empty-desc">Nhấn "Bắt đầu chạy" để tạo và kích hoạt tài khoản đầu tiên.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="redeem-dialog" aria-labelledby="redeem-title">
+    <form id="redeem-form" class="dialog-card">
+      <div class="dialog-head">
+        <div>
+          <h3 id="redeem-title">Nhập mã mời</h3>
+          <p class="dialog-sub mono" id="redeem-target-email"></p>
+        </div>
+        <button class="close-btn" type="button" data-close-dialog="redeem-dialog" aria-label="Đóng">×</button>
+      </div>
+      <div class="dialog-body">
+        <div class="field">
+          <label for="redeem-code-input">Mã mời muốn nhập</label>
+          <input id="redeem-code-input" class="inset-input mono uppercase" type="text" maxlength="24"
+            placeholder="VD: 65ORSA" required>
+          <span class="field-hint" id="redeem-proxy-note"></span>
+        </div>
+        <p class="form-error" id="redeem-error" hidden></p>
+      </div>
+      <div class="dialog-foot">
+        <button class="btn btn-secondary" type="button" data-close-dialog="redeem-dialog">Hủy</button>
+        <button class="btn btn-primary" id="redeem-submit-btn" type="submit">Xác nhận nhập mã</button>
       </div>
     </form>
+  </dialog>
 
-    <section class="panel pipeline-panel" aria-labelledby="pipeline-title">
-      <div class="panel-head">
+  <dialog id="detail-dialog" class="dialog-wide" aria-labelledby="detail-title">
+    <div class="dialog-card">
+      <div class="dialog-head">
         <div>
-          <h2 id="pipeline-title">Tiến trình trực tiếp</h2>
-          <p id="job-subtitle">Sẵn sàng nhận lệnh chạy mới.</p>
+          <h3 id="detail-title">Chi tiết tài khoản</h3>
+          <p class="dialog-sub" id="detail-sub">Dữ liệu phiên &amp; trạng thái kích hoạt</p>
         </div>
-        <span class="job-badge" id="job-badge">Nhàn rỗi</span>
+        <button class="close-btn" type="button" data-close-dialog="detail-dialog" aria-label="Đóng">×</button>
       </div>
-      <ol class="stepper" id="stepper" aria-label="Các bước thực thi"></ol>
-      <div class="log-box" id="log-box" role="log" aria-live="polite"></div>
-    </section>
-  </section>
-
-  <section class="panel inventory-panel" aria-labelledby="inventory-title">
-    <div class="panel-head inventory-head">
-      <div>
-        <h2 id="inventory-title">Danh sách tài khoản đã tạo</h2>
-        <p>Theo dõi trạng thái VM, mã mời đã nhập, mã mời riêng và thao tác trực tiếp trên từng cookie phiên.</p>
-      </div>
-      <div class="toolbar">
-        <input class="search-input" id="search-input" type="search" placeholder="Tìm email, mã mời, ID…">
-        <select class="filter-select" id="filter-select" aria-label="Lọc trạng thái">
-          <option value="all">Tất cả</option>
-          <option value="activated">Đã kích hoạt VM</option>
-          <option value="redeemed">Đã nhập mã mời</option>
-          <option value="unredeemed">Chưa nhập mã mời</option>
-        </select>
-        <a class="btn btn-secondary" href="/api/muse/accounts/export?format=csv">Xuất CSV</a>
-        <a class="btn btn-secondary" href="/api/muse/accounts/export?format=jsonl">Xuất JSONL</a>
+      <div class="detail-summary" id="detail-summary"></div>
+      <pre class="detail-json" id="detail-json"></pre>
+      <div class="dialog-foot">
+        <button class="btn btn-secondary btn-sm" id="detail-copy-link-btn" type="button" hidden>Copy link mời
+          riêng</button>
+        <button class="btn btn-secondary btn-sm" id="detail-copy-json-btn" type="button">Copy JSON</button>
+        <button class="btn btn-primary btn-sm" type="button" data-close-dialog="detail-dialog">Đóng</button>
       </div>
     </div>
+  </dialog>
 
-    <div class="table-wrap">
-      <table class="accounts-table">
-        <thead>
-          <tr>
-            <th>Tài khoản / Email</th>
-            <th>OTP &amp; ID</th>
-            <th>Trạng thái &amp; VM</th>
-            <th>Mã mời đã nhập</th>
-            <th>Mã mời riêng</th>
-            <th>Thao tác</th>
-          </tr>
-        </thead>
-        <tbody id="accounts-tbody"></tbody>
-      </table>
-      <div class="empty-table" id="empty-accounts" hidden>Chưa có tài khoản nào trong danh sách.</div>
+  <dialog id="domains-dialog" aria-labelledby="domains-title">
+    <div class="dialog-card">
+      <div class="dialog-head">
+        <div>
+          <h3 id="domains-title">Kiểm tra DNS MX Domain</h3>
+          <p class="dialog-sub" id="domains-summary-text">Đang tải…</p>
+        </div>
+        <button class="close-btn" type="button" data-close-dialog="domains-dialog" aria-label="Đóng">×</button>
+      </div>
+      <div class="dialog-body domain-lists" id="domains-body"></div>
+      <div class="dialog-foot">
+        <button class="btn btn-secondary btn-sm" id="domains-refresh-btn" type="button">
+          <svg class="ic ic-xs">
+            <use href="#ic-refresh" />
+          </svg>
+          <span>Kiểm tra lại DNS MX</span>
+        </button>
+        <button class="btn btn-primary btn-sm" type="button" data-close-dialog="domains-dialog">Đóng</button>
+      </div>
     </div>
-  </section>
-</main>
+  </dialog>
 
-<dialog id="detail-dialog" aria-labelledby="detail-title">
-  <div class="dialog-head">
-    <h3 id="detail-title">Chi tiết tài khoản</h3>
-    <button class="close-btn" id="detail-close" type="button" aria-label="Đóng">×</button>
-  </div>
-  <pre class="detail-json" id="detail-json"></pre>
-</dialog>
-
-<div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
 </body>
+
 </html>
