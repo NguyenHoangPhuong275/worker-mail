@@ -3,31 +3,23 @@
   "name": "worker-mail",
   "main": "src/index.ts",
   "compatibility_date": "2026-11-07",
-  "addresses": [
-    "*@aquachina.click",
-    "*@aula-trumveo3mn.io.vn",
-    "*@banker-thaovy3.tokyo",
-    "*@beninultra-veoultra.io.vn",
-    "*@choxin-10k.click",
-    "*@conthotrangmauden62.io.vn",
-    "*@cybersafe.tokyo",
-    "*@hominhquan71.tokyo",
-    "*@kenjaku.online",
-    "*@orange-cat.click",
-    "*@teaplus-damvitrahoachat.io.vn",
-    "*@thaovy-player963.io.vn",
-    "*@thaovy-veo3hub.tokyo",
-    "*@tieutam.click",
-    "*@trada-venduong.click",
-    "*@tutukiki-ultraveo.io.vn",
-    "*@vdmov1.tokyo",
-    "*@vywife71.tokyo"
-  ],
   "workers_dev": true,
   "durable_objects": {
-    "bindings": [{ "name": "MAILBOXES", "class_name": "Mailbox" }]
+    "bindings": [
+      {
+        "name": "MAILBOXES",
+        "class_name": "Mailbox"
+      }
+    ]
   },
-  "migrations": [{ "tag": "v1-mailbox", "new_sqlite_classes": ["Mailbox"] }],
+  "migrations": [
+    {
+      "tag": "v1-mailbox",
+      "new_sqlite_classes": [
+        "Mailbox"
+      ]
+    }
+  ],
   "observability": {
     "enabled": true
   },
@@ -35,7 +27,10 @@
     "directory": "./public",
     "html_handling": "auto-trailing-slash",
     "not_found_handling": "none",
-    "run_worker_first": ["/api/*", "/health"]
+    "run_worker_first": [
+      "/api/*",
+      "/health"
+    ]
   },
   "kv_namespaces": [
     {
@@ -44,11 +39,13 @@
     }
   ],
   "secrets": {
-    "required": ["API_AUTH_TOKEN"]
+    "required": [
+      "API_AUTH_TOKEN"
+    ]
   },
   "vars": {
     "APP_ENV": "production",
     "MAIL_RETENTION_SECONDS": "0",
-    "MAIL_DOMAINS": "cybersafe.tokyo,hominhquan71.tokyo,kenjaku.online,thaovy-veo3hub.tokyo,vdmov1.tokyo,vywife71.tokyo,aula-trumveo3mn.io.vn,beninultra-veoultra.io.vn,conthotrangmauden62.io.vn,teaplus-damvitrahoachat.io.vn,thaovy-player963.io.vn,tutukiki-ultraveo.io.vn"
+    "MAIL_DOMAINS": "11giodemroibaa.io.vn,50ocs-viedong.io.vn,adds-iisdpndns.io.vn,aquachina.click,aula-trumveo3mn.io.vn,banker-thaovy3.tokyo,beninultra-veoultra.io.vn,choxin-10k.click,cnchax-dongveo3.io.vn,conthotrangmauden62.io.vn,dailyveo3-dongxr.io.vn,dododo-veoultra3.io.vn,dongdish350.io.vn,dongk3-shinhang.io.vn,dongsp-veo3hub.io.vn,hisunlongan-ghevaoday.io.vn,hominhquan71.tokyo,kenjaku.online,kingv3-dongxs.io.vn,kingveo3-dongv.io.vn,kysuhem-dongcnc.io.vn,muaxuan2026-thaovy.io.vn,nammoibinhan-longan62.io.vn,netphicgptcapcutbyvdong.io.vn,ngthvycuteee.io.vn,orange-cat.click,pkingv3-dongxs.io.vn,pr0xy-dnsbynhpv3.io.vn,quachanv3-dongg.io.vn,quanveo3shop.io.vn,sh350-2025vn.io.vn,sh350i-maubac.io.vn,sh350quamanh.io.vn,singlai-vdongg.io.vn,teaplus-damvitrahoachat.io.vn,thaovy-dong5932.io.vn,thaovy-dongg275.io.vn,thaovy-player963.io.vn,thaovy-veo384.io.vn,thaovy-veo3hub.tokyo,tieutam.click,trada-venduong.click,trumveo3-dong737.io.vn,tuitenlavyyy.io.vn,tuithichconmeo71.io.vn,tutubeoik3.io.vn,tutukiki-ultraveo.io.vn,ultra3-donghax.io.vn,vequeantet2026ert.io.vn,viepcs-dongv321.io.vn,vyai-vieshop23.io.vn,zandong-shopveo93.io.vn"
   }
-}
+}
