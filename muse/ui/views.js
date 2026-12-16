@@ -3,7 +3,7 @@ import { animateNumber } from "./effects.js";
 
 export const MAX_LOG_LINES = 50;
 const EMPTY_LOG_TEXT = "Sẵn sàng ghi nhận tiến trình xử lý theo thời gian thực…";
-const BASE_TITLE = "Buff Token Muse & VM";
+const BASE_TITLE = "Buff Token Muse";
 
 const LOG_TAG_LABELS = Object.freeze({
   SYS: "Hệ thống",
@@ -373,11 +373,10 @@ export function renderJobHeader(job) {
     if (activeStep?.label) parts.push(activeStep.label);
     if (job.currentEmail) parts.push(job.currentEmail);
     $("job-subtitle").textContent = parts.join(" · ");
-    document.title = `[${job.currentIndex}/${job.total} · ${pct}%] Buff Token Muse`;
+    document.title = `(${job.currentIndex}/${job.total}) ${BASE_TITLE}`;
   } else if (job?.finishedAt) {
     $("job-subtitle").textContent = `Lần chạy gần nhất: ${job.succeeded}/${job.total} thành công, ${job.failed} lỗi.`;
-    const prefix = job.failed > 0 ? "⚠" : "✓";
-    document.title = `${prefix} Xong ${job.succeeded}/${job.total} · Buff Token Muse`;
+    document.title = BASE_TITLE;
   } else {
     $("job-subtitle").textContent = "Sẵn sàng nhận lệnh chạy mới.";
     document.title = BASE_TITLE;

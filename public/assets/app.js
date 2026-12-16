@@ -1,8 +1,8 @@
-import { mailboxConfig } from "./mailbox-config.js?v=domains-6";
-import { generateAddress } from "./address-generator.js?v=domains-6";
-import { requestJson } from "./api-client.js?v=domains-6";
-import { createInboxView, shortTime } from "./inbox-view.js?v=domains-6";
-import { LiveMailbox } from "./live-mailbox.js?v=domains-6";
+import { mailboxConfig } from "./mailbox-config.js?v=ui-3";
+import { generateAddress } from "./address-generator.js?v=ui-3";
+import { requestJson } from "./api-client.js?v=ui-3";
+import { createInboxView, shortTime } from "./inbox-view.js?v=ui-3";
+import { LiveMailbox } from "./live-mailbox.js?v=ui-3";
 
 const $ = (id) => document.getElementById(id);
 const storage = {
@@ -10,12 +10,36 @@ const storage = {
   set(store, key, value) { try { store.setItem(key, value); } catch {} },
 };
 const key = "worker-mail-current-inbox";
+const themeKey = "worker-mail-theme";
+const copyTimers = new WeakMap();
 const state = {
   domains: [], address: "", messages: [], selected: "", rendered: "",
   connected: false, generation: 0, request: 0, detail: 0,
   polling: 0, loading: false, controller: null, toastTimer: 0,
   realtime: null, live: false, revision: -1, lastSync: 0, liveOtpId: "", notified: new Set(),
 };
+
+function applyTheme(theme, persist = false) {
+  const resolved = theme === "dark" ? "dark" : "light";
+  document.documentElement.dataset.theme = resolved;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", resolved === "dark" ? "#0b1220" : "#f3f6fb");
+  const toggle = $("theme-toggle");
+  if (toggle) {
+    const label = resolved === "dark" ? "Chuyển sang giao diện sáng" : "Chuyển sang giao diện tối";
+    toggle.setAttribute("aria-label", label);
+    toggle.setAttribute("aria-pressed", String(resolved === "dark"));
+  }
+  if (persist) storage.set(localStorage, themeKey, resolved);
+}
+function initTheme() {
+  const saved = storage.get(localStorage, themeKey);
+  if (saved === "dark" || saved === "light") { applyTheme(saved); return; }
+  const current = document.documentElement.dataset.theme;
+  if (current === "dark" || current === "light") { applyTheme(current); return; }
+  const prefersDark = typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)")?.matches;
+  applyTheme(prefersDark ? "dark" : "light");
+}
 
 function status(text, kind = "") {
   $("status-text").textContent = text;
@@ -26,8 +50,14 @@ function toast(text) {
   clearTimeout(state.toastTimer);
   state.toastTimer = setTimeout(() => $("toast").classList.remove("is-visible"), 2400);
 }
-async function copy(value, message) {
-  try { await navigator.clipboard.writeText(value); toast(message); }
+function pulseCopied(button) {
+  if (!button) return;
+  button.classList.add("is-copied");
+  clearTimeout(copyTimers.get(button));
+  copyTimers.set(button, setTimeout(() => button.classList.remove("is-copied"), 1500));
+}
+async function copy(value, message, button = null) {
+  try { await navigator.clipboard.writeText(value); pulseCopied(button); toast(message); }
   catch { toast("Hãy chọn và sao chép thủ công."); }
 }
 function validAddress(address) {
@@ -53,11 +83,14 @@ function empty(title, description) {
 function showAddress(address, synchronize = true) {
   state.generation += 1; state.request += 1; state.controller?.abort();
   state.realtime?.stop(); state.live = false; state.revision = -1; state.lastSync = 0; state.notified.clear();
-  state.loading = false; state.address = address.trim().toLowerCase(); state.messages = [];
+  state.loading = false; $("refresh-inbox")?.classList.remove("is-loading");
+  state.address = address.trim().toLowerCase(); state.messages = [];
   rememberAddress(state.address); clearReader();
   $("current-address").textContent = state.address;
   $("domain-label").textContent = "@" + state.address.split("@")[1];
   $("message-count").textContent = "0"; $("message-list").replaceChildren();
+  if ($("inbox-search")) $("inbox-search").value = "";
+  if ($("inbox-search-wrap")) $("inbox-search-wrap").hidden = true;
   $("list-view").hidden = false; $("refresh-inbox").disabled = false;
   document.querySelector(".list-columns").hidden = true;
   empty("Đang tải hộp thư…", "Đang kiểm tra email của địa chỉ này.");
@@ -84,11 +117,18 @@ async function openMessage(id, scroll = false, force = false) {
     if (generation === state.generation && request === state.detail) toast("Chưa mở được thư. Đang kiểm tra lại hộp thư.");
   }
 }
+function syncConnectChrome() {
+  const btn = $("connect-button");
+  btn.classList.toggle("is-connected", state.connected);
+  btn.querySelector("span").textContent = state.connected ? "Đã kết nối" : "Kết nối";
+  const disconnect = $("disconnect-button");
+  if (disconnect) disconnect.hidden = !state.connected;
+}
 function disconnected() {
   state.connected = false; clearInterval(state.polling);
   state.realtime?.stop(); state.realtime = null; state.live = false;
   status("Chưa kết nối", "error");
-  $("connect-button").querySelector("span").textContent = "Kết nối";
+  syncConnectChrome();
   $("inbox-feedback").textContent = "Kết nối hộp thư để đọc email.";
   if (!state.messages.length) empty("Cần kết nối hộp thư", "Nhập mã truy cập ở nút Kết nối phía trên.");
 }
@@ -154,7 +194,7 @@ async function refreshInbox(manual = false, force = false) {
   const controller = new AbortController(); state.controller = controller;
   const generation = state.generation, request = ++state.request;
   state.loading = true;
-  if (manual) status("Đang kiểm tra thư…");
+  if (manual) { $("refresh-inbox").classList.add("is-loading"); status("Đang kiểm tra thư…"); }
   try {
     const known = state.rendered ? state.messages[0]?.id || "" : "";
     const result = await requestJson("/api/mail/messages?to=" + encodeURIComponent(state.address) + "&known=" + encodeURIComponent(known), { signal: controller.signal });
@@ -172,13 +212,39 @@ async function refreshInbox(manual = false, force = false) {
       if (!state.messages.length) empty("Đang kết nối lại…", "Chưa xác định được hộp thư có email mới hay không.");
     }
   } finally {
-    if (generation === state.generation && request === state.request) state.loading = false;
+    if (generation === state.generation && request === state.request) {
+      state.loading = false;
+      $("refresh-inbox").classList.remove("is-loading");
+    }
   }
 }
-function renderDomains() {
-  $("domain-select").replaceChildren(...state.domains.map((domain) => {
+function updateAddressPreview() {
+  const bar = $("address-preview-bar"), preview = $("address-preview");
+  if (!bar || !preview) return;
+  const local = ($("localpart-input")?.value || "").trim().toLowerCase();
+  const domain = $("domain-select")?.value || "";
+  if (local && domain) {
+    preview.textContent = local + "@" + domain;
+    bar.hidden = false;
+  } else {
+    bar.hidden = true;
+  }
+}
+function renderDomains(filter = "") {
+  const query = filter.trim().toLowerCase();
+  const list = query ? state.domains.filter((domain) => domain.includes(query)) : state.domains;
+  const select = $("domain-select");
+  const current = select.value;
+  select.replaceChildren(...list.map((domain) => {
     const option = document.createElement("option"); option.value = domain; option.textContent = domain; return option;
   }));
+  if (current && list.includes(current)) select.value = current;
+  const badge = $("domain-count-badge");
+  if (badge) {
+    badge.hidden = !state.domains.length;
+    badge.textContent = state.domains.length + " domain";
+  }
+  updateAddressPreview();
 }
 async function connect(token = "") {
   if (token) {
@@ -203,7 +269,7 @@ async function connect(token = "") {
     const candidates = [new URL(location.href).searchParams.get("to"), storage.get(sessionStorage, key), storage.get(localStorage, key)];
     showAddress(candidates.find((address) => address && validAddress(address)) || generateAddress(state.domains, state.address), false);
   }
-  $("connect-button").querySelector("span").textContent = "Đã kết nối";
+  syncConnectChrome();
   clearInterval(state.polling);
   startLive();
   await refreshInbox(false, true);
@@ -225,17 +291,44 @@ async function restoreConnection() {
     setTimeout(() => { if (!state.connected) restoreConnection(); }, 3000);
   }
 }
-$("copy-address").addEventListener("click", () => copy(state.address, "Đã sao chép địa chỉ."));
-$("copy-otp").addEventListener("click", () => { if (view.otp) copy(view.otp, "Đã sao chép mã của thư đang mở."); });
+
+$("theme-toggle")?.addEventListener("click", () => {
+  applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark", true);
+});
+$("inbox-search")?.addEventListener("input", () => view.applyListFilter());
+$("copy-address").addEventListener("click", () => copy(state.address, "Đã sao chép địa chỉ.", $("copy-address")));
+$("current-address").addEventListener("click", () => {
+  if (state.address && !$("copy-address").disabled) copy(state.address, "Đã sao chép địa chỉ.", $("copy-address"));
+});
+$("copy-otp").addEventListener("click", () => { if (view.otp) copy(view.otp, "Đã sao chép mã của thư đang mở.", $("copy-otp")); });
+$("otp-value").addEventListener("click", () => { if (view.otp) copy(view.otp, "Đã sao chép mã của thư đang mở.", $("copy-otp")); });
 $("new-address").addEventListener("click", () => {
   const address = generateAddress(state.domains, state.address);
   showAddress(address);
-  copy(address, "Đã tạo và sao chép địa chỉ mới.");
+  copy(address, "Đã tạo và sao chép địa chỉ mới.", $("copy-address"));
 });
 $("refresh-inbox").addEventListener("click", () => refreshInbox(true, true));
 $("change-address").addEventListener("click", () => {
-  $("localpart-input").value = state.address.split("@")[0]; $("domain-select").value = state.address.split("@")[1];
-  $("address-error").hidden = true; $("address-dialog").showModal(); $("localpart-input").select();
+  const filterInput = $("domain-filter"), filterWrap = $("domain-filter-wrap");
+  if (filterInput) filterInput.value = "";
+  if (filterWrap) filterWrap.hidden = state.domains.length <= 6;
+  renderDomains();
+  $("localpart-input").value = state.address.split("@")[0];
+  $("domain-select").value = state.address.split("@")[1];
+  $("address-error").hidden = true;
+  updateAddressPreview();
+  $("address-dialog").showModal();
+  $("localpart-input").select();
+});
+$("domain-filter")?.addEventListener("input", (event) => renderDomains(event.target.value));
+$("localpart-input").addEventListener("input", updateAddressPreview);
+$("domain-select").addEventListener("change", updateAddressPreview);
+$("random-localpart")?.addEventListener("click", () => {
+  if (!state.domains.length) return;
+  const generated = generateAddress(state.domains, state.address);
+  $("localpart-input").value = generated.split("@")[0];
+  updateAddressPreview();
+  $("localpart-input").focus();
 });
 $("address-form").addEventListener("submit", (event) => {
   event.preventDefault();
@@ -245,9 +338,23 @@ $("address-form").addEventListener("submit", (event) => {
   }
   showAddress(address); $("address-dialog").close();
 });
-$("connect-button").addEventListener("click", () => {
-  $("token-input").value = ""; $("connect-error").hidden = true; $("connect-dialog").showModal();
+function resetTokenVisibility() {
+  const input = $("token-input"), btn = $("toggle-token-visibility");
+  if (input) input.type = "password";
+  if (btn) { btn.setAttribute("aria-pressed", "false"); btn.setAttribute("aria-label", "Hiện mã truy cập"); }
+}
+$("toggle-token-visibility")?.addEventListener("click", () => {
+  const input = $("token-input"), btn = $("toggle-token-visibility");
+  const show = input.type === "password";
+  input.type = show ? "text" : "password";
+  btn.setAttribute("aria-pressed", String(show));
+  btn.setAttribute("aria-label", show ? "Ẩn mã truy cập" : "Hiện mã truy cập");
 });
+$("connect-button").addEventListener("click", () => {
+  $("token-input").value = ""; resetTokenVisibility(); $("connect-error").hidden = true;
+  syncConnectChrome(); $("connect-dialog").showModal();
+});
+$("connect-dialog").addEventListener("close", resetTokenVisibility);
 $("connect-form").addEventListener("submit", async (event) => {
   event.preventDefault(); $("connect-submit").disabled = true; $("connect-error").hidden = true;
   try { await connect($("token-input").value.trim()); $("connect-dialog").close(); }
@@ -263,6 +370,23 @@ $("disconnect-button").addEventListener("click", async () => {
 });
 document.querySelectorAll("[data-close]").forEach((button) => button.addEventListener("click", () => button.closest("dialog").close()));
 document.querySelectorAll("dialog").forEach((dialog) => dialog.addEventListener("click", (event) => { if (event.target === dialog) dialog.close(); }));
+document.addEventListener("keydown", (event) => {
+  if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return;
+  if (document.querySelector("dialog[open]") || event.target?.closest?.("input, textarea, select, [contenteditable]")) return;
+  const k = event.key.toLowerCase();
+  if (k === "c" && state.address && !$("copy-address").disabled) {
+    if (window.getSelection?.().toString()) return;
+    event.preventDefault(); copy(state.address, "Đã sao chép địa chỉ.", $("copy-address"));
+  } else if (k === "o" && view.otp && !$("copy-otp").disabled) {
+    event.preventDefault(); copy(view.otp, "Đã sao chép mã của thư đang mở.", $("copy-otp"));
+  } else if (k === "n" && !$("new-address").disabled) {
+    event.preventDefault(); $("new-address").click();
+  } else if (k === "r" && !$("refresh-inbox").disabled) {
+    event.preventDefault(); refreshInbox(true, true);
+  } else if (k === "d") {
+    event.preventDefault(); $("theme-toggle")?.click();
+  }
+});
 function resumeInbox() {
   if (!state.connected) { restoreConnection(); return; }
   state.realtime?.sync(); refreshInbox(false, true);
@@ -271,5 +395,6 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) resu
 window.addEventListener("online", resumeInbox);
 window.addEventListener("pagehide", () => state.realtime?.stop());
 window.addEventListener("pageshow", (event) => { if (event.persisted) { startLive(); resumeInbox(); } });
+initTheme();
 renderDomains();
 restoreConnection();

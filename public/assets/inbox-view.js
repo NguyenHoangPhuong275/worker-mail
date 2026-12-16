@@ -1,6 +1,21 @@
-import { renderMailContent, renderAttachments } from "./mail-renderer.js?v=domains-6";
+import { renderMailContent, renderAttachments } from "./mail-renderer.js?v=ui-3";
 
 export const shortTime = (value) => new Date(value).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+function senderLabel(raw) {
+  const clean = (raw || "Không rõ người gửi").split("<")[0].replace(/^["']|["']$/g, "").trim();
+  return clean || raw || "Không rõ người gửi";
+}
+
+function avatarTone(label) {
+  const code = (label || "?").codePointAt(0) || 0;
+  return String(code % 6);
+}
+
+function hasLiveOtp(mail) {
+  const info = mail?.verification;
+  return Boolean(info?.version === 2 && info.status === "detected" && info.code && info.code === mail.otp && (!info.expiresAt || info.expiresAt > Date.now()));
+}
 
 /** Owns DOM rendering, OTP expiry and attachment URL cleanup. */
 export function createInboxView({ onSelect, onExpire }) {
@@ -15,30 +30,59 @@ export function createInboxView({ onSelect, onExpire }) {
     const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
     svg.setAttribute("aria-hidden", "true"); use.setAttribute("href", "#i-" + name); svg.append(use); return svg;
   }
+  function applyListFilter() {
+    const input = element("inbox-search");
+    const query = (input?.value || "").trim().toLowerCase();
+    for (const item of element("message-list").children) {
+      item.hidden = Boolean(query && !item.dataset.search?.includes(query));
+    }
+  }
   function renderList(messages, selected) {
     element("message-count").textContent = String(messages.length);
     element("empty-state").hidden = messages.length > 0;
-    // One received email is displayed directly; multiple emails get a compact selector.
-    const showSelector = messages.length > 1;
-    element("message-list").hidden = !showSelector;
-    document.querySelector(".list-columns").hidden = !showSelector;
-    const signature = JSON.stringify(messages.map((mail) => [mail.id, mail.subject, mail.from, mail.receivedAt]));
+    const showList = messages.length > 0;
+    element("message-list").hidden = !showList;
+    const columns = document.querySelector(".list-columns");
+    if (columns) columns.hidden = messages.length <= 1;
+    const searchWrap = element("inbox-search-wrap");
+    if (searchWrap) {
+      searchWrap.hidden = messages.length < 3;
+      if (messages.length < 3 && element("inbox-search")) element("inbox-search").value = "";
+    }
+    const signature = JSON.stringify(messages.map((mail) => [mail.id, mail.subject, mail.from, mail.receivedAt, mail.preview || "", hasLiveOtp(mail)]));
     if (signature !== listKey) {
       listKey = signature;
       const list = element("message-list"); list.replaceChildren();
       for (const mail of messages) {
         const button = document.createElement("button"); button.type = "button"; button.className = "message-row"; button.dataset.id = mail.id;
         button.setAttribute("aria-label", "Đọc thư: " + (mail.subject || "Không có tiêu đề"));
+        const fromName = senderLabel(mail.from);
+        const avatar = document.createElement("span"); avatar.className = "message-avatar"; avatar.setAttribute("aria-hidden", "true");
+        avatar.dataset.tone = avatarTone(fromName); avatar.textContent = fromName.slice(0, 1).toUpperCase();
         const sender = document.createElement("span"); sender.className = "message-sender";
-        const name = document.createElement("strong"); name.textContent = (mail.from || "Không rõ người gửi").split("<")[0].trim();
+        const name = document.createElement("strong"); name.textContent = fromName;
         sender.append(name);
         const subject = document.createElement("span"); subject.className = "message-summary";
         const title = document.createElement("strong"); title.textContent = mail.subject || "(Không có tiêu đề)"; subject.append(title);
         const time = document.createElement("time"); time.textContent = shortTime(mail.receivedAt); time.dateTime = new Date(mail.receivedAt).toISOString();
-        button.append(sender, subject, time, icon("arrow"));
+        button.append(avatar, sender, subject, time);
+        if (hasLiveOtp(mail)) {
+          const tag = document.createElement("span"); tag.className = "message-otp-tag"; tag.textContent = "OTP";
+          button.append(tag);
+        }
+        const previewText = (mail.preview || mail.text || "").replace(/\s+/g, " ").trim();
+        if (previewText) {
+          const preview = document.createElement("span"); preview.className = "message-preview"; preview.textContent = previewText;
+          button.append(preview);
+        }
+        button.append(icon("arrow"));
         button.addEventListener("click", () => onSelect(mail.id));
-        const item = document.createElement("li"); item.append(button); list.append(item);
+        const item = document.createElement("li");
+        item.dataset.search = (fromName + " " + (mail.subject || "") + " " + previewText).toLowerCase();
+        item.append(button);
+        list.append(item);
       }
+      applyListFilter();
     }
     for (const row of element("message-list").querySelectorAll("button")) row.setAttribute("aria-pressed", String(row.dataset.id === selected));
   }
@@ -69,11 +113,14 @@ export function createInboxView({ onSelect, onExpire }) {
   }
   function renderMessage(mail, scroll = false) {
     rendered = mail.id;
+    const fromName = senderLabel(mail.from);
     element("reader-subject").textContent = mail.subject || "(Không có tiêu đề)";
     element("reader-from").textContent = mail.from || "Không rõ người gửi";
     element("reader-to").textContent = "Đến: " + mail.to;
     element("reader-time").textContent = new Date(mail.receivedAt).toLocaleString("vi-VN");
-    element("sender-avatar").textContent = (mail.from || "?").slice(0, 1).toUpperCase();
+    const avatar = element("sender-avatar");
+    avatar.textContent = fromName.slice(0, 1).toUpperCase();
+    avatar.dataset.tone = avatarTone(fromName);
     renderVerification(mail);
     renderMailContent(element("reader-body"), mail);
     releaseAttachments(); releaseAttachments = renderAttachments(element("reader-attachments"), mail.attachments);
@@ -97,5 +144,5 @@ export function createInboxView({ onSelect, onExpire }) {
     element("reader-view").hidden = true; element("reader-body").replaceChildren();
     element("reader-attachments").replaceChildren();
   }
-  return { renderList, renderMessage, clearReader, get otp() { return otp; } };
+  return { renderList, renderMessage, clearReader, applyListFilter, get otp() { return otp; } };
 }

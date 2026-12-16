@@ -32,7 +32,7 @@ export function renderMailContent(root, mail) {
   frame.setAttribute("sandbox", "allow-popups allow-popups-to-escape-sandbox");
   frame.referrerPolicy = "no-referrer";
   frame.className = "email-html";
-  frame.srcdoc = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; font-src \'none\'; form-action \'none\'; base-uri \'none\'"><style>:root{color-scheme:light}body{margin:0;padding:20px;font:14px/1.65 Arial,sans-serif;color:#24312a;background:#fff;overflow-wrap:anywhere}img{max-width:100%;height:auto}table{max-width:100%}a{color:#167347}pre{white-space:pre-wrap}</style></head><body>' + content.innerHTML + '</body></html>';
+  frame.srcdoc = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; font-src \'none\'; form-action \'none\'; base-uri \'none\'"><style>:root{color-scheme:light}body{margin:0;padding:24px;font:14px/1.68 "Segoe UI",system-ui,-apple-system,Arial,sans-serif;color:#1e293b;background:#ffffff;overflow-wrap:anywhere}img{max-width:100%;height:auto}table{max-width:100%}a{color:#2563eb}pre{white-space:pre-wrap;background:#f8fafc;padding:12px;border-radius:8px}hr{border:0;border-top:1px solid #e2e8f0}</style></head><body>' + content.innerHTML + '</body></html>';
   root.append(frame);
 }
 
